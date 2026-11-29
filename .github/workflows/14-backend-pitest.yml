@@ -102,12 +102,16 @@ jobs:
 
     - name: Deploy 🚀
       if: always() # always upload artifacts, even if tests fail
-      uses: JamesIves/github-pages-deploy-action@v4
+      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
       with:
-        branch: gh-pages # The branch the action should deploy to.
-        folder: target/pit-reports # The folder where the files we want to publish are located
-        clean: true # Automatically remove deleted files from the deploy branch
-        target-folder: ${{env.prefix}}pitest # The folder that we serve our files from
-        token: ${{ secrets.GH_TOKEN }}
-        force: false # rebase onto commits pushed by concurrent deploys instead of force-pushing over them
-        attempt-limit: 10 # push/rebase attempts before giving up (action's built-in retry)
+        action: JamesIves/github-pages-deploy-action@v4
+        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
+        attempt_delay: 5000 # ms between attempts
+        with: |
+          branch: gh-pages # The branch the action should deploy to.
+          folder: target/pit-reports # The folder where the files we want to publish are located
+          clean: true # Automatically remove deleted files from the deploy branch
+          target-folder: ${{env.prefix}}pitest # The folder that we serve our files from
+          token: ${{ secrets.GH_TOKEN }}
+          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
+          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts

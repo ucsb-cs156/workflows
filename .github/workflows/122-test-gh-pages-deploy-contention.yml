@@ -102,35 +102,47 @@ jobs:
           if [ "${wait}" -gt 0 ]; then sleep "${wait}"; fi
 
       - name: Deploy 🚀 to a folder of its own (like prs/<N>/jacoco)
-        uses: JamesIves/github-pages-deploy-action@v4
+        uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
         with:
-          branch: ${{ env.BRANCH }}
-          folder: report
-          clean: true
-          target-folder: prs/${{ matrix.n }}/report
-          force: false # rebase onto commits pushed by concurrent deploys instead of force-pushing over them
-          attempt-limit: 10 # push/rebase attempts before giving up (action's built-in retry)
+          action: JamesIves/github-pages-deploy-action@v4
+          attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
+          attempt_delay: 5000 # ms between attempts
+          with: |
+            branch: ${{ env.BRANCH }}
+            folder: report
+            clean: true
+            target-folder: prs/${{ matrix.n }}/report
+            force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
+            attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
 
       - name: Deploy 🚀 a file at the site root that every publisher writes (like workflow 01)
         if: ${{ !cancelled() }}
-        uses: JamesIves/github-pages-deploy-action@v4
+        uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
         with:
-          branch: ${{ env.BRANCH }}
-          folder: shared
-          clean: false
-          force: false # rebase onto commits pushed by concurrent deploys instead of force-pushing over them
-          attempt-limit: 10 # push/rebase attempts before giving up (action's built-in retry)
+          action: JamesIves/github-pages-deploy-action@v4
+          attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
+          attempt_delay: 5000 # ms between attempts
+          with: |
+            branch: ${{ env.BRANCH }}
+            folder: shared
+            clean: false
+            force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
+            attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
 
       - name: Deploy 🚀 to a folder that every publisher writes (like two runs for one PR)
         if: ${{ !cancelled() }}
-        uses: JamesIves/github-pages-deploy-action@v4
+        uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
         with:
-          branch: ${{ env.BRANCH }}
-          folder: report
-          clean: true
-          target-folder: common/report
-          force: false # rebase onto commits pushed by concurrent deploys instead of force-pushing over them
-          attempt-limit: 10 # push/rebase attempts before giving up (action's built-in retry)
+          action: JamesIves/github-pages-deploy-action@v4
+          attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
+          attempt_delay: 5000 # ms between attempts
+          with: |
+            branch: ${{ env.BRANCH }}
+            folder: report
+            clean: true
+            target-folder: common/report
+            force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
+            attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
 
   legacy-force-pusher:
     # Mimics the local 53/55 chromatic and 56/58 javadoc workflows in the
