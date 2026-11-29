@@ -87,15 +87,18 @@ jobs:
           # For each open PR, also record whether it touches the backend or the
           # frontend, so that the index page can show "unchanged" where a report was
           # never produced (ucsb-cs156/workflows#54).  The rules mirror the paths:
-          # filters of the workflows that produce the reports.  gh returns at most
-          # 100 files per PR; at that limit we assume that both are touched.
+          # filters of the workflows that produce the reports; frontendSrc is for the
+          # reports that need a change under frontend/src (stryker, storybook coverage),
+          # which e.g. a dependency update does not have.  gh returns at most
+          # 100 files per PR; at that limit we assume that everything is touched.
           # Keep this filter identical in workflows 01, 02 and 04.
           # shellcheck disable=SC2016  # $paths below is a jq variable, not a shell one
           PULL_REQUESTS=$(gh pr list -s open --json url,author,number,title,headRefName,files --jq '
             [ .[] | (.files | map(.path)) as $paths | {
                 url, author, number, title, headRefName,
                 backend:  (($paths | length) >= 100 or any($paths[]; startswith("src/") or . == "pom.xml" or . == "lombok.config")),
-                frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/")))
+                frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/"))),
+                frontendSrc: (($paths | length) >= 100 or any($paths[]; startswith("frontend/src/")))
               } ]')
           {
             echo "repo: ${OWNER_PLUS_REPOSITORY}"
