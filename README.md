@@ -12,6 +12,11 @@ Each workflow starts with a comment showing an example invocation.
   `FAIL_ON_MISSING_STORIES: true` to make it a failing check once a repo reaches 100%. The work is
   done by `python/storybook_coverage.py` (tests in `python/test_storybook_coverage.py`, run by
   `121-python-unit-tests.yml`).
+* `53-chromatic-main-branch.yml` and `55-chromatic-pr.yml`: run [Chromatic](https://www.chromatic.com/)
+  on the Storybook in `frontend/` (for pushes to main, and for each pull request) and publish a
+  redirect page to the repo's GitHub Pages site (`chromatic/` for main, `prs/<N>/chromatic/` for
+  PRs). The caller passes the `CHROMATIC_PROJECT_TOKEN` secret and must grant `contents: write`.
+  These replace the local copies of the two workflows that each project repo used to carry.
 * `110-release-autograder.yml`: builds the Gradescope `<assignment>-Autograder-<tag>.zip` of an
   autograder repository (jpa00, jpa01, jpa02, jpa03, team01, team02, ...) and attaches it to the
   GitHub release for the pushed tag.
