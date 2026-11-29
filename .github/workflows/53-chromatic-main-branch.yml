@@ -30,11 +30,6 @@ on:
       CHROMATIC_PROJECT_TOKEN:
         required: true
     inputs:
-      FORCE_REBUILD:
-        description: "Pass forceRebuild to Chromatic, so a build is made even if one already exists for this commit."
-        required: false
-        type: boolean
-        default: true
       TIMEOUT:
         required: false
         type: number
@@ -73,22 +68,40 @@ jobs:
           # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
-          forceRebuild: ${{ inputs.FORCE_REBUILD }}
+          forceRebuild: true
 
-      - name: Echo output
+      # With TurboSnap, Chromatic skips the build when no story is affected by the
+      # change, and then reports no URLs.  Publishing a redirect to "undefined"
+      # would break the page, so in that case the published page is left as it is.
+      - name: Check whether Chromatic made a build
+        id: built
+        env:
+          STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
+          BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
         run: |
-          echo "Chromatic build URL: ${{ steps.run_chromatic.outputs.url }}"
-          echo "Storybook URL: ${{ steps.run_chromatic.outputs.storybookUrl }}"
+          echo "Chromatic build URL: ${BUILD_URL}"
+          echo "Storybook URL: ${STORYBOOK_URL}"
+          if [ -z "${STORYBOOK_URL}" ] || [ "${STORYBOOK_URL}" = "undefined" ]; then
+            echo "::notice::Chromatic made no new build (TurboSnap skips it when no story is affected), so the published redirect page is left unchanged."
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build redirect files
+        if: ${{ steps.built.outputs.built == 'true' }}
         working-directory: frontend
+        env:
+          STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
+          BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
         run: | # Create redirect files that send the browser to the storybook online
           mkdir -p chromatic_static
-          echo "<meta http-equiv=refresh content=0;url=${{ steps.run_chromatic.outputs.storybookUrl }}>" > chromatic_static/index.html
-          echo "<meta http-equiv=refresh content=0;url=${{ steps.run_chromatic.outputs.url }}>" > chromatic_static/build.html
+          echo "<meta http-equiv=refresh content=0;url=${STORYBOOK_URL}>" > chromatic_static/index.html
+          echo "<meta http-equiv=refresh content=0;url=${BUILD_URL}>" > chromatic_static/build.html
 
-      # No `if: always()` here: when the steps above fail there is nothing to publish.
+      # No `always()` here: when the steps above fail there is nothing to publish.
       - name: Deploy 🚀
+        if: ${{ steps.built.outputs.built == 'true' }}
         uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
         with:
           action: JamesIves/github-pages-deploy-action@v4
