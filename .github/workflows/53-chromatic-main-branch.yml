@@ -1,0 +1,118 @@
+# Runs Chromatic for the main branch and publishes a redirect page to the
+# repo's GitHub Pages site at chromatic/ (index.html goes to the published
+# Storybook, build.html to the Chromatic build).
+#
+# Example invocation (the whole of .github/workflows/53-chromatic-main-branch.yml
+# in a project repo).  The caller must grant `contents: write` so the redirect
+# page can be published to the gh-pages branch:
+#
+# name: "53-chromatic-main-branch: Update chromatic when main branch changes"
+# on:
+#   workflow_dispatch:
+#   push:
+#     branches: [ main ]
+#     paths:
+#       - frontend/**
+#       - .github/workflows/53-chromatic-main-branch.yml
+# permissions:
+#   contents: write
+# jobs:
+#   chromatic-main:
+#     uses: ucsb-cs156/workflows/.github/workflows/53-chromatic-main-branch.yml@main
+#     secrets:
+#       CHROMATIC_PROJECT_TOKEN: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
+
+name: "53-chromatic-main-branch: Update chromatic when main branch changes"
+
+on:
+  workflow_call:
+    secrets:
+      CHROMATIC_PROJECT_TOKEN:
+        required: true
+    inputs:
+      TIMEOUT:
+        required: false
+        type: number
+        default: 30
+
+permissions:
+  contents: write
+
+jobs:
+  build-chromatic-main:
+    name: Chromatic (main branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.TIMEOUT }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Chromatic needs the full git history
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: 'frontend/package.json'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ./frontend
+        run: npm ci
+
+      - name: Run Chromatic
+        id: run_chromatic
+        uses: chromaui/action@latest
+        with:
+          # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
+          projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
+          workingDir: frontend
+          # No forceRebuild: when Chromatic already has a build for this commit (a
+          # re-run or a manual run) it skips, which costs no snapshots, and the
+          # check below then leaves the published page as it is.
+
+      # With TurboSnap, Chromatic skips the build when no story is affected by the
+      # change, and then reports no URLs.  Publishing a redirect to "undefined"
+      # would break the page, so in that case the published page is left as it is.
+      - name: Check whether Chromatic made a build
+        id: built
+        env:
+          STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
+          BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
+        run: |
+          echo "Chromatic build URL: ${BUILD_URL}"
+          echo "Storybook URL: ${STORYBOOK_URL}"
+          if [ -z "${STORYBOOK_URL}" ] || [ "${STORYBOOK_URL}" = "undefined" ]; then
+            echo "::notice::Chromatic made no new build (TurboSnap skips it when no story is affected), so the published redirect page is left unchanged."
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build redirect files
+        if: ${{ steps.built.outputs.built == 'true' }}
+        working-directory: frontend
+        env:
+          STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
+          BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
+        run: | # Create redirect files that send the browser to the storybook online
+          mkdir -p chromatic_static
+          echo "<meta http-equiv=refresh content=0;url=${STORYBOOK_URL}>" > chromatic_static/index.html
+          echo "<meta http-equiv=refresh content=0;url=${BUILD_URL}>" > chromatic_static/build.html
+
+      # No `always()` here: when the steps above fail there is nothing to publish.
+      - name: Deploy 🚀
+        if: ${{ steps.built.outputs.built == 'true' }}
+        uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
+        with:
+          action: JamesIves/github-pages-deploy-action@v4
+          attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
+          attempt_delay: 5000 # ms between attempts
+          with: |
+            branch: gh-pages # The branch the action should deploy to.
+            folder: frontend/chromatic_static # source
+            clean: true # Automatically remove deleted files from the deploy branch
+            target-folder: chromatic # destination
+            force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
+            attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts

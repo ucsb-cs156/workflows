@@ -1,7 +1,7 @@
 name: "122-test-gh-pages-deploy-contention: many jobs publish to one branch at once"
 
 # Integration test for the "Deploy 🚀" step used by every workflow in this repo
-# that publishes to gh-pages (01, 02, 04, 12, 13, 14, 32, 33, 34, 37, 56, 58).
+# that publishes to gh-pages (01, 02, 04, 12, 13, 14, 32, 33, 34, 37, 53, 55, 56, 58).
 #
 # Several jobs publish to the same scratch branch of THIS repo at the same
 # instant, the way a burst of PR workflows hits gh-pages in a project repo:
@@ -39,6 +39,8 @@ on:
       - '.github/workflows/33-frontend-pr-mutation-testing.yml'
       - '.github/workflows/34-frontend-main-mutation-testing.yml'
       - '.github/workflows/37-frontend-storybook-coverage.yml'
+      - '.github/workflows/53-chromatic-main-branch.yml'
+      - '.github/workflows/55-chromatic-pr.yml'
       - '.github/workflows/56-javadoc-main-branch.yml'
       - '.github/workflows/58-javadoc-pr.yml'
       - '.github/workflows/122-test-gh-pages-deploy-contention.yml'
