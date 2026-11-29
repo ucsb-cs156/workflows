@@ -61,7 +61,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: ucsb-cs156/workflows
-          ref: pc-56-stryker-typescript # TEMPORARY, for verification from a project repo; goes back to main before merge
+          ref: main
           path: .ucsb-cs156-workflows
           sparse-checkout: python
 
