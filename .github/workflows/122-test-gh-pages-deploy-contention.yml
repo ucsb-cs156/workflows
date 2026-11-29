@@ -1,0 +1,273 @@
+name: "122-test-gh-pages-deploy-contention: many jobs publish to one branch at once"
+
+# Integration test for the "Deploy 🚀" step used by every workflow in this repo
+# that publishes to gh-pages (01, 02, 04, 12, 13, 14, 32, 33, 34, 37, 56, 58).
+#
+# Several jobs publish to the same scratch branch of THIS repo at the same
+# instant, the way a burst of PR workflows hits gh-pages in a project repo:
+#
+#   scenario a: six publishers that all use our deploy step
+#   scenario b: six publishers that use our deploy step, plus two "legacy"
+#               publishers that force-push (the local chromatic/javadoc
+#               workflows that still exist in the project repos)
+#
+# Each publisher deploys three times: to a folder of its own (like
+# prs/<N>/jacoco), to a file at the site root that every publisher writes (like
+# _config.yml in workflow 01), and to a folder that every publisher writes
+# (like two runs for the same PR).
+#
+# The test passes when every deploy step succeeds, and in scenario a (no
+# force-pushers) nothing that was published got lost.
+#
+# The deploy steps in the "publisher" job must stay IDENTICAL in shape to the
+# ones in the workflows listed above; this is what gives the test its meaning.
+# See ucsb-cs156/workflows#49.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/01-gh-pages-pr-table.yml'
+      - '.github/workflows/02-gh-pages-rebuild.yml'
+      - '.github/workflows/04-gh-pages-rebuild-part-2.yml'
+      - '.github/workflows/12-backend-jacoco.yml'
+      - '.github/workflows/13-backend-incremental-pitest.yml'
+      - '.github/workflows/14-backend-pitest.yml'
+      - '.github/workflows/32-frontend-coverage.yml'
+      - '.github/workflows/33-frontend-pr-mutation-testing.yml'
+      - '.github/workflows/34-frontend-main-mutation-testing.yml'
+      - '.github/workflows/37-frontend-storybook-coverage.yml'
+      - '.github/workflows/56-javadoc-main-branch.yml'
+      - '.github/workflows/58-javadoc-pr.yml'
+      - '.github/workflows/122-test-gh-pages-deploy-contention.yml'
+
+permissions:
+  contents: write # push and delete the scratch branches
+  actions: read # read this run's job logs to count rejected pushes
+
+jobs:
+  setup:
+    name: Create scratch branches
+    runs-on: ubuntu-latest
+    env:
+      SCRATCH: zz-test-gh-pages-contention-${{ github.run_id }}-${{ github.run_attempt }}
+    outputs:
+      go: ${{ steps.go.outputs.go }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create one scratch branch per scenario
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --quiet --orphan scratch
+          git rm -rf --quiet .
+          echo "Scratch branch for ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Safe to delete." > README.md
+          git add README.md
+          git commit --quiet -m "Scratch branch for contention test run ${GITHUB_RUN_ID}"
+          git push origin "HEAD:refs/heads/${SCRATCH}-a" "HEAD:refs/heads/${SCRATCH}-b"
+      - name: Pick the instant at which every publisher starts deploying
+        id: go
+        run: echo "go=$(( $(date +%s) + 90 ))" >> "$GITHUB_OUTPUT"
+
+  publisher:
+    name: publisher ${{ matrix.n }} (scenario ${{ matrix.scenario }})
+    needs: [setup]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [a, b]
+        n: [1, 2, 3, 4, 5, 6]
+    env:
+      BRANCH: zz-test-gh-pages-contention-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}
+      N: ${{ matrix.n }}
+      GO: ${{ needs.setup.outputs.go }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Generate something to publish
+        run: |
+          mkdir -p report shared
+          for i in $(seq 1 30); do
+            echo "<html><body>report page $i from publisher ${N}, generated $(date -u +%FT%T.%NZ)</body></html>" > "report/page$i.html"
+          done
+          {
+            echo "publisher: ${N}"
+            echo "generated: $(date -u +%FT%T.%NZ)"
+          } > shared/_config.yml
+      - name: Wait for the starting gun, so that all publishers race
+        run: |
+          wait=$(( GO - $(date +%s) ))
+          echo "waiting ${wait}s"
+          if [ "${wait}" -gt 0 ]; then sleep "${wait}"; fi
+
+      - name: Deploy 🚀 to a folder of its own (like prs/<N>/jacoco)
+        uses: JamesIves/github-pages-deploy-action@v4
+        with:
+          branch: ${{ env.BRANCH }}
+          folder: report
+          clean: true
+          target-folder: prs/${{ matrix.n }}/report
+          force: false # rebase onto commits pushed by concurrent deploys instead of force-pushing over them
+          attempt-limit: 10 # push/rebase attempts before giving up (action's built-in retry)
+
+      - name: Deploy 🚀 a file at the site root that every publisher writes (like workflow 01)
+        if: ${{ !cancelled() }}
+        uses: JamesIves/github-pages-deploy-action@v4
+        with:
+          branch: ${{ env.BRANCH }}
+          folder: shared
+          clean: false
+          force: false # rebase onto commits pushed by concurrent deploys instead of force-pushing over them
+          attempt-limit: 10 # push/rebase attempts before giving up (action's built-in retry)
+
+      - name: Deploy 🚀 to a folder that every publisher writes (like two runs for one PR)
+        if: ${{ !cancelled() }}
+        uses: JamesIves/github-pages-deploy-action@v4
+        with:
+          branch: ${{ env.BRANCH }}
+          folder: report
+          clean: true
+          target-folder: common/report
+          force: false # rebase onto commits pushed by concurrent deploys instead of force-pushing over them
+          attempt-limit: 10 # push/rebase attempts before giving up (action's built-in retry)
+
+  legacy-force-pusher:
+    # Mimics the local 53/55 chromatic and 56/58 javadoc workflows in the
+    # project repos: the deploy action's default force-push, wrapped in wretry.
+    # Only in scenario b.
+    name: legacy force-pusher ${{ matrix.n }} (scenario b)
+    needs: [setup]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2]
+    env:
+      BRANCH: zz-test-gh-pages-contention-${{ github.run_id }}-${{ github.run_attempt }}-b
+      N: ${{ matrix.n }}
+      GO: ${{ needs.setup.outputs.go }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Generate something to publish
+        run: |
+          mkdir -p chromatic
+          echo "<html><body>chromatic from legacy ${N}, generated $(date -u +%FT%T.%NZ)</body></html>" > chromatic/index.html
+      - name: Wait for the starting gun
+        run: |
+          wait=$(( GO - $(date +%s) ))
+          if [ "${wait}" -gt 0 ]; then sleep "${wait}"; fi
+      - name: Force-push deploy 1
+        uses: ucsb-cs156/wretry.action@v3.8.1
+        with:
+          action: JamesIves/github-pages-deploy-action@v4
+          attempt_limit: 3
+          attempt_delay: 5000
+          with: |
+            branch: ${{ env.BRANCH }}
+            folder: chromatic
+            clean: true
+            target-folder: prs/9${{ matrix.n }}/chromatic
+      - name: Force-push deploy 2
+        if: ${{ !cancelled() }}
+        uses: ucsb-cs156/wretry.action@v3.8.1
+        with:
+          action: JamesIves/github-pages-deploy-action@v4
+          attempt_limit: 3
+          attempt_delay: 5000
+          with: |
+            branch: ${{ env.BRANCH }}
+            folder: chromatic
+            clean: true
+            target-folder: prs/9${{ matrix.n }}/javadoc
+      - name: Force-push deploy 3
+        if: ${{ !cancelled() }}
+        uses: ucsb-cs156/wretry.action@v3.8.1
+        with:
+          action: JamesIves/github-pages-deploy-action@v4
+          attempt_limit: 3
+          attempt_delay: 5000
+          with: |
+            branch: ${{ env.BRANCH }}
+            folder: chromatic
+            clean: true
+            target-folder: chromatic
+
+  verify:
+    name: Verify
+    needs: [setup, publisher, legacy-force-pusher]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SCRATCH: zz-test-gh-pages-contention-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Count rejected pushes (shows that the publishers really did race)
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs" --paginate \
+            --jq '.jobs[] | select(.name | startswith("publisher")) | "\(.id) \(.conclusion) \(.name)"' > jobs.txt
+          total=0
+          {
+            echo "### Publisher jobs"
+            echo ""
+            echo "| job | result | pushes rejected |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while read -r id conclusion name; do
+            curl -sSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/jobs/${id}/logs" -o log.txt || true
+            rejected=$(grep -cE '\[(remote )?rejected\]' log.txt || true)
+            total=$(( total + rejected ))
+            echo "| ${name} | ${conclusion} | ${rejected} |" >> "$GITHUB_STEP_SUMMARY"
+          done < jobs.txt
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Total rejected pushes: ${total}" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "${total}" -eq 0 ]; then
+            echo "::warning::No push was rejected, so this run did not exercise the retry path."
+          fi
+
+      - name: Every deploy step must have succeeded
+        if: ${{ needs.publisher.result != 'success' || needs.legacy-force-pusher.result != 'success' }}
+        run: |
+          echo "::error::publisher=${{ needs.publisher.result }} legacy-force-pusher=${{ needs.legacy-force-pusher.result }}"
+          exit 1
+
+      - name: Check out the scenario a branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SCRATCH }}-a
+          fetch-depth: 0
+
+      - name: Scenario a (no force-pushers) must not lose anything
+        run: |
+          bad=0
+          for n in 1 2 3 4 5 6; do
+            f="prs/${n}/report/page30.html"
+            if ! grep -q "from publisher ${n}," "${f}" 2>/dev/null; then
+              echo "::error::missing or wrong content: ${f}"; bad=1
+            fi
+          done
+          test -f _config.yml || { echo "::error::_config.yml is missing"; bad=1; }
+          # The shared folder must be one publisher's complete report (last writer wins), never a mixture.
+          writers=$(grep -ho "from publisher [0-9]*" common/report/*.html | sort -u | wc -l)
+          if [ "${writers}" -ne 1 ]; then echo "::error::common/report mixes pages from ${writers} publishers"; bad=1; fi
+          # 1 initial commit + 6 publishers x 3 deploys, in one linear history.
+          commits=$(git rev-list --count HEAD)
+          merges=$(git rev-list --count --merges HEAD)
+          echo "commits=${commits} merges=${merges}"
+          if [ "${commits}" -ne 19 ] || [ "${merges}" -ne 0 ]; then
+            echo "::error::expected 19 commits and 0 merges on the scenario a branch, found ${commits} and ${merges}"; bad=1
+          fi
+          exit "${bad}"
+
+  cleanup:
+    name: Delete scratch branches
+    needs: [verify]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    env:
+      SCRATCH: zz-test-gh-pages-contention-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: git push origin --delete "${SCRATCH}-a" "${SCRATCH}-b" || true
