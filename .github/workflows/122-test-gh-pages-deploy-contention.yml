@@ -16,8 +16,10 @@ name: "122-test-gh-pages-deploy-contention: many jobs publish to one branch at o
 # _config.yml in workflow 01), and to a folder that every publisher writes
 # (like two runs for the same PR).
 #
-# The test passes when every deploy step succeeds, and in scenario a (no
-# force-pushers) nothing that was published got lost.
+# The test passes when every publisher's deploy steps succeed, and in scenario
+# a (no force-pushers) nothing that was published got lost.  The Verify job's
+# summary shows how many pushes were rejected and retried, i.e. how hard the
+# publishers actually raced.
 #
 # The deploy steps in the "publisher" job must stay IDENTICAL in shape to the
 # ones in the workflows listed above; this is what gives the test its meaning.
@@ -147,7 +149,9 @@ jobs:
   legacy-force-pusher:
     # Mimics the local 53/55 chromatic and 56/58 javadoc workflows in the
     # project repos: the deploy action's default force-push, wrapped in wretry.
-    # Only in scenario b.
+    # Only in scenario b.  These steps are a fixture, not the thing under test:
+    # under this much contention a force-push can itself fail three times with
+    # "cannot lock ref", so they are allowed to fail (continue-on-error).
     name: legacy force-pusher ${{ matrix.n }} (scenario b)
     needs: [setup]
     runs-on: ubuntu-latest
@@ -171,6 +175,7 @@ jobs:
           wait=$(( GO - $(date +%s) ))
           if [ "${wait}" -gt 0 ]; then sleep "${wait}"; fi
       - name: Force-push deploy 1
+        continue-on-error: true
         uses: ucsb-cs156/wretry.action@v3.8.1
         with:
           action: JamesIves/github-pages-deploy-action@v4
@@ -182,6 +187,7 @@ jobs:
             clean: true
             target-folder: prs/9${{ matrix.n }}/chromatic
       - name: Force-push deploy 2
+        continue-on-error: true
         if: ${{ !cancelled() }}
         uses: ucsb-cs156/wretry.action@v3.8.1
         with:
@@ -194,6 +200,7 @@ jobs:
             clean: true
             target-folder: prs/9${{ matrix.n }}/javadoc
       - name: Force-push deploy 3
+        continue-on-error: true
         if: ${{ !cancelled() }}
         uses: ucsb-cs156/wretry.action@v3.8.1
         with:
@@ -239,19 +246,21 @@ jobs:
             echo "::warning::No push was rejected, so this run did not exercise the retry path."
           fi
 
-      - name: Every deploy step must have succeeded
-        if: ${{ needs.publisher.result != 'success' || needs.legacy-force-pusher.result != 'success' }}
+      - name: Every publisher deploy step must have succeeded
+        if: ${{ needs.publisher.result != 'success' }}
         run: |
-          echo "::error::publisher=${{ needs.publisher.result }} legacy-force-pusher=${{ needs.legacy-force-pusher.result }}"
+          echo "::error::publisher jobs: ${{ needs.publisher.result }}"
           exit 1
 
       - name: Check out the scenario a branch
+        if: ${{ !cancelled() }}
         uses: actions/checkout@v7
         with:
           ref: ${{ env.SCRATCH }}-a
           fetch-depth: 0
 
       - name: Scenario a (no force-pushers) must not lose anything
+        if: ${{ !cancelled() }}
         run: |
           bad=0
           for n in 1 2 3 4 5 6; do
