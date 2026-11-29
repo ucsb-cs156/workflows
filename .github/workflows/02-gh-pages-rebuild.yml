@@ -95,15 +95,19 @@ jobs:
 
     - name: Deploy 🚀
       if: always() # always upload artifacts, even if tests fail
-      uses: JamesIves/github-pages-deploy-action@v4
+      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
       env:
         RESET: ${{ inputs.RESET_GH_PAGES }}
       with:
-        folder: site # The folder the action should deploy.
-        branch: gh-pages
-        clean: ${{ inputs.RESET_GH_PAGES}}  # The ONLY place that we clean things up
-        force: false # rebase onto commits pushed by concurrent deploys instead of force-pushing over them
-        attempt-limit: 10 # push/rebase attempts before giving up (action's built-in retry)
+        action: JamesIves/github-pages-deploy-action@v4
+        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
+        attempt_delay: 5000 # ms between attempts
+        with: |
+          folder: site # The folder the action should deploy.
+          branch: gh-pages
+          clean: ${{ inputs.RESET_GH_PAGES}}  # The ONLY place that we clean things up
+          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
+          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
 
   initialize:
     name: Build Basic Site
