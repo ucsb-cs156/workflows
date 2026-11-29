@@ -13,6 +13,13 @@ name: "33-frontend-pr-mutation-testing: Stryker JS Mutation Testing (JavaScript/
 # if they exist for the given PR, and then 
 # uses those incremental results to run mutation testing faster.
 # Reference: https://stryker-mutator.io/docs/stryker-js/incremental/
+#
+# Stryker is run only on the files that the pull request changed: the
+# JavaScript and TypeScript source files under frontend/src/main, and the
+# source files of changed tests under frontend/src/tests.  The selection is
+# done by python/stryker_changed_files.py in this repo (unit tests:
+# python/test_stryker_changed_files.py).  When nothing is selected, Stryker
+# is not run, and the job says so in a notice and in its summary.
 
 on:
   workflow_call:
@@ -45,6 +52,18 @@ jobs:
       - uses: actions/checkout@v7
         with: 
           fetch-depth: 0
+
+      # The script that decides which files to mutate is in the python/
+      # directory of this repo (taken from main, which is also the ref that
+      # callers use for this workflow).  To test a change to the script from
+      # a branch, point both the caller's `uses:` and this `ref:` at that branch.
+      - name: Checkout ucsb-cs156/workflows scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ucsb-cs156/workflows
+          ref: main
+          path: .ucsb-cs156-workflows
+          sparse-checkout: python
 
       - name: Get PR number
         id: get-pr-num
@@ -86,18 +105,25 @@ jobs:
           path: frontend/history/stryker-incremental-${{env.pr_number}}.json
       - name: Run stryker on changed files
         id: changed-files
-        run: | 
-            git diff --name-only -r origin/main HEAD |              # get changed files in PR
-            grep "\.js" |                                           # remove non .js files from list
-            sed 's|\(.*\)tests\(.*\)\.test.js|\1main\2.js|' |       # alters test files to main files to account for changed tests
-            grep -v "\.stories\.js" |                               # remove .stories.js files from list
-            grep "src/main/" |                                      # remove files outside of src/main
-            sed 's|frontend/||' |                                   # remove 'frontend/' from file paths
-            sort -u |                                               # remove duplicates
-            xargs -I{} sh -c '[ -f "{}" ] && echo "{}"' |           # check if file exists
-            xargs printf '%s,' |                                    # convert to comma separated list
-            sed 's/.$//' |                                          # remove trailing comma
-            xargs -r npx stryker run --mutate                       # run stryker on changed files
+        run: |
+            set -o pipefail
+            # Mutate the source files (.js, .jsx, .ts, .tsx under src/main) that this
+            # PR changed, and the source files of the tests that it changed.  See
+            # python/stryker_changed_files.py in ucsb-cs156/workflows for the rules.
+            files=$(git diff --name-only -r origin/main HEAD |
+                    python3 ../.ucsb-cs156-workflows/python/stryker_changed_files.py --root .. --frontend-dir frontend)
+            if [ -z "${files}" ]; then
+              echo "::notice::Stryker was not run: this pull request changes no source file under frontend/src/main, and no test of one."
+              echo "Stryker was **not run**: this pull request changes no source file under \`frontend/src/main\`, and no test of one." >> "$GITHUB_STEP_SUMMARY"
+            else
+              {
+                echo "Stryker mutated these files (changed in this pull request, or tested by a changed test):"
+                echo ""
+                echo "${files}" | tr ',' '\n' | sed 's/^/- /'
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "Running Stryker on: ${files}"
+              npx stryker run --mutate "${files}"
+            fi
         working-directory: ./frontend
 
       - name: Set path for github pages deploy when there is a PR num
