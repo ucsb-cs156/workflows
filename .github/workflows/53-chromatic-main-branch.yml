@@ -68,7 +68,9 @@ jobs:
           # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
-          forceRebuild: true
+          # No forceRebuild: when Chromatic already has a build for this commit (a
+          # re-run or a manual run) it skips, which costs no snapshots, and the
+          # check below then leaves the published page as it is.
 
       # With TurboSnap, Chromatic skips the build when no story is affected by the
       # change, and then reports no URLs.  Publishing a redirect to "undefined"
