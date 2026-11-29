@@ -12,6 +12,11 @@ Each workflow starts with a comment showing an example invocation.
   `FAIL_ON_MISSING_STORIES: true` to make it a failing check once a repo reaches 100%. The work is
   done by `python/storybook_coverage.py` (tests in `python/test_storybook_coverage.py`, run by
   `121-python-unit-tests.yml`).
+* `33-frontend-pr-mutation-testing.yml`: runs Stryker on the frontend source files that a pull
+  request changed (JavaScript and TypeScript under `frontend/src/main`, plus the source files of
+  changed tests) and publishes the report to `prs/<N>/stryker/` on the repo's GitHub Pages site.
+  Which files are mutated is decided by `python/stryker_changed_files.py` (tests in
+  `python/test_stryker_changed_files.py`).
 * `53-chromatic-main-branch.yml` and `55-chromatic-pr.yml`: run [Chromatic](https://www.chromatic.com/)
   on the Storybook in `frontend/` (for pushes to main, and for each pull request) and publish a
   redirect page to the repo's GitHub Pages site (`chromatic/` for main, `prs/<N>/chromatic/` for
