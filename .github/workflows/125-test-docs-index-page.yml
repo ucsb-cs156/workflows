@@ -16,6 +16,7 @@ name: "125-test-docs-index-page: the gh-pages index page renders, and its cells 
 #   PR 103  touches backend and frontend; nothing is published yet
 #
 # When you change what a cell shows, change the checks at the end to match.
+# The rendered page is kept as the artifact "rendered-index-page" of each run.
 
 on:
   workflow_dispatch:
@@ -66,6 +67,14 @@ jobs:
           source: site
           destination: rendered
 
+      # So that a reviewer can open the page: download the artifact from the
+      # run's summary and open index.html in a browser.
+      - name: Keep the rendered page
+        uses: actions/upload-artifact@v7
+        with:
+          name: rendered-index-page
+          path: rendered/index.html
+
       - name: Check the rendered page
         run: |
           page=rendered/index.html
@@ -103,21 +112,19 @@ jobs:
             has "<a href=\"prs/101/${href}\">"
           done
 
-          # PR 102: links to its three backend reports, and "unchanged" in the
-          # five frontend cells, each a link to the report for main
+          # PR 102: links to its three backend reports, and a hyphen in the five
+          # frontend cells, with the reason as the tooltip of the whole cell
           for href in javadoc jacoco pitest; do
             has "<a href=\"prs/102/${href}\">"
           done
-          count 5 '>unchanged</a>'
-          count 3 'This PR does not change the frontend, so there is no report for it.'
-          count 2 'This PR does not change the frontend source code (frontend/src), so there is no report for it.'
-          for href in chromatic chromatic/build.html coverage stryker/mutation.html storybook-coverage; do
-            has "<td><a href=\"${href}\" title=\"This PR does not change"
-          done
+          count 3 "<td title=\"No new report was generated because this PR doesn't touch the frontend.\">-</td>"
+          count 2 "<td title=\"No new report was generated because this PR doesn't touch the frontend source code (frontend/src).\">-</td>"
           count 0 'href="prs/102/coverage"'
+          count 0 '>unchanged<'
 
-          # PR 103: "N/A" in all eight cells, and no link to a report
-          count 8 '>N/A</abbr>'
+          # PR 103: "N/A" in all eight cells, with the reason as the tooltip of
+          # the whole cell, and no link to a report
+          count 8 '<td title="Not available: no report has been published for this PR. The workflow may still be running, or it may have failed.">N/A</td>'
           count 0 'href="prs/103/'
 
           if [ "${failures}" -gt 0 ]; then
