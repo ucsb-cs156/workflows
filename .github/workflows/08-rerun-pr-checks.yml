@@ -102,6 +102,19 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.x"
+      # Without this, an expired token shows up as an obscure error further down.
+      - name: Check that the PAT secret works
+        env:
+          GH_TOKEN: ${{ secrets.PAT }}
+        run: |
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error title=No PAT secret::This workflow needs the secret PAT of this repository (see the header of this file)."
+            exit 1
+          fi
+          if ! reason=$(gh api user --silent 2>&1); then
+            echo "::error title=The PAT secret does not work::GitHub refused it: ${reason}. It has probably expired. Create a new token (see the header of this file) and save it as the secret PAT of this repository."
+            exit 1
+          fi
       - name: Re-run the finished checks of the pull request
         env:
           GH_TOKEN: ${{ secrets.PAT }}
@@ -126,6 +139,19 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.x"
+      # Without this, an expired token shows up as an obscure error further down.
+      - name: Check that the PAT secret works
+        env:
+          GH_TOKEN: ${{ secrets.PAT }}
+        run: |
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error title=No PAT secret::This workflow needs the secret PAT of this repository (see the header of this file)."
+            exit 1
+          fi
+          if ! reason=$(gh api user --silent 2>&1); then
+            echo "::error title=The PAT secret does not work::GitHub refused it: ${reason}. It has probably expired. Create a new token (see the header of this file) and save it as the secret PAT of this repository."
+            exit 1
+          fi
       - name: Dry run on an open pull request of proj-dining
         env:
           GH_TOKEN: ${{ secrets.PAT }}
