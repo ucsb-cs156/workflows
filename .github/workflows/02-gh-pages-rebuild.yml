@@ -1,4 +1,45 @@
-name: "02-gh-pages-rebuild" 
+name: "02-gh-pages-rebuild"
+
+# Part 1 of the full rebuild of a project's gh-pages site: build every report
+# for main and for each open PR, and upload each one as an artifact of this
+# workflow run.  This workflow does not write to gh-pages.  Part 2
+# (04-gh-pages-rebuild-part-2.yml), called next by the same wrapper, publishes
+# the artifacts of this run in one commit.  See ucsb-cs156/workflows#61.
+#
+# Example wrapper, .github/workflows/02-gh-pages-rebuild.yml in a project repo:
+#
+#   name: "02-gh-pages-rebuild: Rebuild gh-pages site"
+#   on:
+#     workflow_dispatch:
+#       inputs:
+#         reset:
+#           type: boolean
+#           description: full reset of site?
+#   permissions:
+#     contents: write
+#     pages: write
+#     id-token: write
+#     pull-requests: read
+#   jobs:
+#     call-workflow-02:
+#       uses: ucsb-cs156/workflows/.github/workflows/02-gh-pages-rebuild.yml@main
+#       with:
+#         JAVA_DISTRIBUTION: ${{ vars.JAVA_DISTRIBUTION || 'temurin' }}
+#         TIMEOUT_PITEST: 30
+#         TIMEOUT_STRYKER: 80
+#       secrets:
+#         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+#         CHROMATIC_PROJECT_TOKEN: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
+#     call-workflow-04:
+#       needs: call-workflow-02
+#       # Publish what part 1 built even if one of its jobs failed or timed out.
+#       if: ${{ !cancelled() }}
+#       uses: ucsb-cs156/workflows/.github/workflows/04-gh-pages-rebuild-part-2.yml@main
+#       with:
+#         RESET_GH_PAGES: ${{ inputs.reset }}
+#       secrets:
+#         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
 on:
   workflow_call:
     secrets:
@@ -37,11 +78,11 @@ on:
         required: false
         type: boolean
         default: true
-      RESET_GH_PAGES:
+      RESET_GH_PAGES: # no longer used here: the reset happens in part 2. Kept so that existing callers keep working.
         required: false
         type: boolean
         default: false
-        
+
 env:
   GH_TOKEN: ${{ github.token }}
   # See: https://github.com/actions/setup-java#supported-distributions
@@ -54,85 +95,17 @@ permissions:
   pull-requests: read
 
 jobs:
-  pre_initialize:
-    runs-on: ubuntu-latest
-    steps:
-    - name: Checkout local code to establish repo
-      uses: actions/checkout@v7
-      with:
-        fetch-depth: 1
-
-    - name: Create site directory and copy docs-index files
-      env:
-        GH_TOKEN: ${{ secrets.GH_TOKEN }}
-      run: | 
-          echo "Running workflow from https://github.com/ucsb-cs156/workflows/02-gh-pages-pr-table.yml"
-          echo "Running in repo: ${{github.repository}}"
-
-          # Determine location of docs-index directory
-          if [ -d frontend/docs-index ]; then
-            DOCS_INDEX_DIR=frontend/docs-index
-            echo "Found docs-index directory at frontend/docs-index"
-          elif [ -d docs-index ]; then
-            DOCS_INDEX_DIR=docs-index 
-            echo "Found docs-index directory at docs-index"
-          else
-            echo "Error: docs-index directory not found." >&2
-            exit 1
-          fi
-          CONFIG_YML=${DOCS_INDEX_DIR}/_config.yml
-          OWNER_PLUS_REPOSITORY=${{github.repository}}
-          OWNER=${{ github.repository_owner }}
-          REPOSITORY=${OWNER_PLUS_REPOSITORY/$OWNER\//}
-          # For each open PR, also record whether it touches the backend or the
-          # frontend, so that the index page can show "unchanged" where a report was
-          # never produced (ucsb-cs156/workflows#54).  The rules mirror the paths:
-          # filters of the workflows that produce the reports; frontendSrc is for the
-          # reports that need a change under frontend/src (stryker, storybook coverage),
-          # which e.g. a dependency update does not have.  gh returns at most
-          # 100 files per PR; at that limit we assume that everything is touched.
-          # Keep this filter identical in workflows 01, 02 and 04.
-          # shellcheck disable=SC2016  # $paths below is a jq variable, not a shell one
-          PULL_REQUESTS=$(gh pr list -s open --json url,author,number,title,headRefName,files --jq '
-            [ .[] | (.files | map(.path)) as $paths | {
-                url, author, number, title, headRefName,
-                backend:  (($paths | length) >= 100 or any($paths[]; startswith("src/") or . == "pom.xml" or . == "lombok.config")),
-                frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/"))),
-                frontendSrc: (($paths | length) >= 100 or any($paths[]; startswith("frontend/src/")))
-              } ]')
-          {
-            echo "repo: ${OWNER_PLUS_REPOSITORY}"
-            echo "owner: ${OWNER}"
-            echo "repo_name: ${REPOSITORY}"
-            echo "pull_requests: ${PULL_REQUESTS}"
-          } >> "${CONFIG_YML}"
-          mkdir -p site
-          cp -r ${DOCS_INDEX_DIR}/* site
-
-    - name: Deploy 🚀
-      if: always() # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      env:
-        RESET: ${{ inputs.RESET_GH_PAGES }}
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          folder: site # The folder the action should deploy.
-          branch: gh-pages
-          clean: ${{ inputs.RESET_GH_PAGES}}  # The ONLY place that we clean things up
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
   initialize:
-    name: Build Basic Site
+    name: Get Pull Requests
     runs-on: ubuntu-latest
-    needs: [ pre_initialize ]
     outputs:
       pull_requests: ${{ steps.get-prs.outputs.pull_requests }}
 
     steps:
+    - name: Say where the reset happens now
+      if: ${{ inputs.RESET_GH_PAGES }}
+      run: |
+        echo "::warning title=Part 1 ignores RESET_GH_PAGES::RESET_GH_PAGES was passed to 02-gh-pages-rebuild.yml (part 1), which no longer writes to gh-pages. The reset happens only if the wrapper passes RESET_GH_PAGES to 04-gh-pages-rebuild-part-2.yml, which resets and publishes in one commit. See ucsb-cs156/workflows#61."
     - name: Checkout local code to establish repo
       uses: actions/checkout@v7
     - name: Get Pull Requests from Github api
@@ -214,12 +187,28 @@ jobs:
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
           forceRebuild: true
-    - name: Echo output
+
+    # Chromatic makes no new build when it has already built this commit, or
+    # when TurboSnap finds no story affected, and then reports no URLs.  A
+    # redirect to "undefined" would replace a working page on the site, so in
+    # that case nothing is uploaded and part 2 leaves the page as it is.
+    - name: Check whether Chromatic made a build
+      id: built
+      env:
+        STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
+        BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
       run: |
-          echo "Chromatic URL: ${{ steps.run_chromatic.outputs.url }}"
-          echo "Chromatic build ID: ${{ steps.run_chromatic.outputs.storybookUrl }}"
+        echo "Chromatic build URL: ${BUILD_URL}"
+        echo "Storybook URL: ${STORYBOOK_URL}"
+        if [ -z "${STORYBOOK_URL}" ] || [ "${STORYBOOK_URL}" = "undefined" ]; then
+          echo "::notice::Chromatic made no new build for this commit, so no redirect page is uploaded and the one already on the site is left as it is."
+          echo "built=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "built=true" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Build redirect file
+      if: ${{ steps.built.outputs.built == 'true' }}
       working-directory: frontend
       run: | # Create a redirect file to redirect to the storybook online
           mkdir -p chromatic_static
@@ -227,6 +216,7 @@ jobs:
           echo "<meta http-equiv=refresh content=0;url=${{steps.run_chromatic.outputs.url}}>" > chromatic_static/build.html
 
     - name: Upload to artifacts
+      if: ${{ steps.built.outputs.built == 'true' }}
       uses: actions/upload-artifact@v7
       with:
           name: b-chromatic
@@ -474,6 +464,7 @@ jobs:
     env:
       destination: target/reports/apidocs   
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -515,6 +506,7 @@ jobs:
       destination: frontend/prs/${{ matrix.value.number }}/chromatic  
 
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -553,18 +545,35 @@ jobs:
           # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
-    - name: Echo output
+
+    # Chromatic makes no new build when it has already built this commit, or
+    # when TurboSnap finds no story affected, and then reports no URLs.  A
+    # redirect to "undefined" would replace a working page on the site, so in
+    # that case nothing is uploaded and part 2 leaves the page as it is.
+    - name: Check whether Chromatic made a build
+      id: built
+      env:
+        STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
+        BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
       run: |
-          echo "Chromatic URL: ${{ steps.run_chromatic.outputs.url }}"
-          echo "Chromatic build ID: ${{ steps.run_chromatic.outputs.storybookUrl }}"
+        echo "Chromatic build URL: ${BUILD_URL}"
+        echo "Storybook URL: ${STORYBOOK_URL}"
+        if [ -z "${STORYBOOK_URL}" ] || [ "${STORYBOOK_URL}" = "undefined" ]; then
+          echo "::notice::Chromatic made no new build for this commit, so no redirect page is uploaded and the one already on the site is left as it is."
+          echo "built=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "built=true" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Build redirect files
+      if: ${{ steps.built.outputs.built == 'true' }}
       run: | # Create redirect files to redirect to the storybook online
           mkdir -p ${{ env.destination }}
           echo "<meta http-equiv=refresh content=0;url=${{steps.run_chromatic.outputs.storybookUrl}}>" > ${{ env.destination }}/index.html
           echo "<meta http-equiv=refresh content=0;url=${{steps.run_chromatic.outputs.url}}>" > ${{ env.destination }}/build.html
 
     - name: Upload Chromatic to artifacts
+      if: ${{ steps.built.outputs.built == 'true' }}
       uses: actions/upload-artifact@v7
       with:
           name: prs-${{ matrix.value.number }}-b-chromatic
@@ -580,6 +589,7 @@ jobs:
     needs: [initialize]
 
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -626,6 +636,7 @@ jobs:
       history_destination: target/pit-history
 
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -710,6 +721,7 @@ jobs:
       destination: frontend/coverage
 
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -760,6 +772,7 @@ jobs:
       history_destination: frontend/history
 
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -829,6 +842,7 @@ jobs:
       destination: frontend/storybook-coverage
 
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 

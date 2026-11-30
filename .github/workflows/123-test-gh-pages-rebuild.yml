@@ -1,0 +1,308 @@
+name: "123-test-gh-pages-rebuild: part 2 publishes what this run built, in one commit"
+
+# Integration test for 04-gh-pages-rebuild-part-2.yml, the workflow that
+# publishes a full rebuild of a project's gh-pages site.
+#
+# A real rebuild takes from 25 minutes to more than an hour and runs Chromatic,
+# so this test replaces part 1 (02-gh-pages-rebuild.yml) with a job that uploads
+# small fake reports under the artifact names that part 1 uses.  It then calls
+# the real part 2 twice, each time publishing to a scratch branch of THIS repo
+# that was seeded with an "old site":
+#
+#   scenario a: no reset
+#   scenario b: with RESET_GH_PAGES
+#
+# The fake part 1 leaves out pitest for main, and builds only three reports for
+# one open PR of this repo (none for the others), the way a real rebuild does
+# when a build job fails or times out.
+#
+# The test passes when, in both scenarios, part 2 published every report that
+# THIS run uploaded, in a single commit, to the folders the site serves them
+# from, and published nothing else; the old site survives in scenario a and is
+# gone in scenario b.  See ucsb-cs156/workflows#61.
+#
+# Not covered here, because a job that must fail would make every run of this
+# test red: when the run has no report artifacts at all, part 2 fails and
+# leaves the branch as it is.  That was checked by hand for #61.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/04-gh-pages-rebuild-part-2.yml'
+      - '.github/workflows/123-test-gh-pages-rebuild.yml'
+      - '.github/test-fixtures/docs-index/**'
+
+permissions:
+  contents: write # push and delete the scratch branches
+  pull-requests: read # part 2 lists the open PRs
+
+env:
+  SCRATCH: zz-test-gh-pages-rebuild-${{ github.run_id }}-${{ github.run_attempt }}
+  MARK: rebuild-test-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  setup:
+    name: Seed the scratch branches
+    runs-on: ubuntu-latest
+    outputs:
+      pr: ${{ steps.pr.outputs.pr }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Pick the open PR that the fake part 1 builds reports for
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr=$(gh pr list -s open --json number --jq 'map(.number) | min // empty')
+          echo "PR with reports: ${pr:-none (no PR is open)}"
+          echo "pr=${pr}" >> "$GITHUB_OUTPUT"
+      - name: Seed one scratch branch per scenario with an old site
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --quiet --orphan scratch
+          git rm -rf --quiet .
+          mkdir -p javadoc pitest prs/99999/javadoc
+          echo "Scratch branch for ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Safe to delete." > README.md
+          echo "old index page" > index.md
+          echo "old page for a class that no longer exists" > javadoc/RemovedClass.html
+          echo "old javadoc index" > javadoc/index.html
+          echo "old pitest report" > pitest/index.html
+          echo "report of a PR that was closed long ago" > prs/99999/javadoc/index.html
+          git add -A
+          git commit --quiet -m "Old site for rebuild test run ${GITHUB_RUN_ID}"
+          git push origin "HEAD:refs/heads/${SCRATCH}-a" "HEAD:refs/heads/${SCRATCH}-b"
+
+  fake-part-1:
+    name: Stand in for part 1 (upload report artifacts)
+    needs: [setup]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate small reports
+        run: |
+          page() {
+            mkdir -p "$(dirname "$1")"
+            echo "<html><body>${MARK} $1</body></html>" > "$1"
+          }
+          page main/a-javadoc/index.html
+          page main/a-javadoc/edu/ucsb/cs156/Example.html
+          page main/b-chromatic/index.html
+          page main/b-chromatic/build.html
+          page main/c-jacoco/index.html
+          # no d-pitest: main's pitest "timed out"
+          page main/e-coverage/index.html
+          page main/e-coverage/components/Example.jsx.html
+          page main/f-stryker/mutation.html
+          page main/g-storybook-coverage/index.html
+          page main/history/stryker-incremental-main.json
+          page pr/a-javadoc/index.html
+          page pr/e-coverage/index.html
+          page pr/f-stryker/mutation.html
+
+      # The artifact names and shapes below are those of 02-gh-pages-rebuild.yml.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: a-javadoc
+          path: main/a-javadoc
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: b-chromatic
+          path: main/b-chromatic
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: c-jacoco
+          path: main/c-jacoco
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: e-coverage
+          path: main/e-coverage
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: f-stryker
+          path: main/f-stryker/mutation.html # a single file, as in part 1
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: g-storybook-coverage
+          path: main/g-storybook-coverage
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: f-stryker-incremental-main.json # a history file; part 2 must not publish it
+          path: main/history
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        if: ${{ needs.setup.outputs.pr != '' }}
+        with:
+          name: prs-${{ needs.setup.outputs.pr }}-a-javadoc
+          path: pr/a-javadoc
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        if: ${{ needs.setup.outputs.pr != '' }}
+        with:
+          name: prs-${{ needs.setup.outputs.pr }}-e-coverage
+          path: pr/e-coverage
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        if: ${{ needs.setup.outputs.pr != '' }}
+        with:
+          name: prs-${{ needs.setup.outputs.pr }}-f-stryker
+          path: pr/f-stryker/mutation.html
+          overwrite: true
+
+  # The two scenarios run one after the other, not side by side: each call of
+  # part 2 uploads its marker artifact under the same name.
+  publish-a:
+    name: scenario a (no reset)
+    needs: [fake-part-1]
+    uses: ./.github/workflows/04-gh-pages-rebuild-part-2.yml
+    with:
+      GH_PAGES_BRANCH: zz-test-gh-pages-rebuild-${{ github.run_id }}-${{ github.run_attempt }}-a
+      DOCS_INDEX_DIR: .github/test-fixtures/docs-index
+    secrets:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-b:
+    name: scenario b (reset)
+    needs: [publish-a]
+    uses: ./.github/workflows/04-gh-pages-rebuild-part-2.yml
+    with:
+      GH_PAGES_BRANCH: zz-test-gh-pages-rebuild-${{ github.run_id }}-${{ github.run_attempt }}-b
+      DOCS_INDEX_DIR: .github/test-fixtures/docs-index
+      RESET_GH_PAGES: true
+    secrets:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  verify:
+    name: Verify
+    needs: [setup, publish-a, publish-b]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      PR: ${{ needs.setup.outputs.pr }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Both calls of part 2 must have succeeded
+        if: ${{ needs.publish-a.result != 'success' || needs.publish-b.result != 'success' }}
+        run: |
+          echo "::error::scenario a: ${{ needs.publish-a.result }}, scenario b: ${{ needs.publish-b.result }}"
+          exit 1
+      - name: Check what is on the two scratch branches
+        run: |
+          git fetch --quiet origin \
+            "refs/heads/${SCRATCH}-a:refs/remotes/origin/scenario-a" \
+            "refs/heads/${SCRATCH}-b:refs/remotes/origin/scenario-b"
+          failures=0
+          bad() {
+            echo "::error::$1"
+            failures=$((failures + 1))
+          }
+          # new <scenario> <path>: the file is there and was generated by this run
+          new() {
+            if git show "origin/scenario-$1:$2" 2>/dev/null | grep -q "${MARK}"; then
+              echo "ok  $1  published        $2"
+            else
+              bad "scenario $1: $2 is missing, or is not the report that this run built"
+            fi
+          }
+          # old <scenario> <path>: the file from the old site is still there, unchanged
+          old() {
+            if git diff --quiet "origin/scenario-$1~1" "origin/scenario-$1" -- "$2" &&
+               git cat-file -e "origin/scenario-$1:$2" 2>/dev/null; then
+              echo "ok  $1  left as it was   $2"
+            else
+              bad "scenario $1: $2 from the old site should have been left as it was"
+            fi
+          }
+          # gone <scenario> <path>: nothing is at that path
+          gone() {
+            if git cat-file -e "origin/scenario-$1:$2" 2>/dev/null; then
+              bad "scenario $1: $2 should not be on the branch"
+            else
+              echo "ok  $1  not there        $2"
+            fi
+          }
+
+          for s in a b; do
+            commits=$(git rev-list --count "origin/scenario-${s}")
+            if [ "${commits}" -eq 2 ]; then
+              echo "ok  ${s}  one commit on top of the old site"
+            else
+              bad "scenario ${s}: expected the old site plus ONE commit, found ${commits} commits"
+            fi
+
+            # every report that the fake part 1 uploaded for main
+            new "${s}" javadoc/index.html
+            new "${s}" javadoc/edu/ucsb/cs156/Example.html
+            new "${s}" chromatic/index.html
+            new "${s}" chromatic/build.html
+            new "${s}" jacoco/index.html
+            new "${s}" coverage/index.html
+            new "${s}" coverage/components/Example.jsx.html
+            new "${s}" stryker/mutation.html
+            new "${s}" storybook-coverage/index.html
+
+            # the index page, with the settings that the page needs
+            if git show "origin/scenario-${s}:index.md" | grep -q "docs-index fixture"; then
+              echo "ok  ${s}  published        index.md"
+            else
+              bad "scenario ${s}: index.md is not the one from the docs-index folder"
+            fi
+            config=$(git show "origin/scenario-${s}:_config.yml")
+            if echo "${config}" | grep -q "^repo: ${GITHUB_REPOSITORY}$" &&
+               echo "${config}" | grep -q '^pull_requests: \['; then
+              echo "ok  ${s}  published        _config.yml with repo and pull_requests"
+            else
+              bad "scenario ${s}: _config.yml lacks repo or pull_requests"
+            fi
+
+            # artifacts that are not reports, and working folders
+            gone "${s}" f-stryker-incremental-main.json
+            gone "${s}" history
+            gone "${s}" rebuild-part-2-started
+            gone "${s}" rebuild-artifacts
+            gone "${s}" started.txt
+
+            # the PR: three reports were built, the others were not
+            if [ -n "${PR}" ]; then
+              new "${s}" "prs/${PR}/javadoc/index.html"
+              new "${s}" "prs/${PR}/coverage/index.html"
+              new "${s}" "prs/${PR}/stryker/mutation.html"
+              gone "${s}" "prs/${PR}/jacoco"
+              gone "${s}" "prs/${PR}/pitest"
+              gone "${s}" "prs/${PR}/chromatic"
+              gone "${s}" "prs/${PR}/storybook-coverage"
+            fi
+          done
+
+          # scenario a, no reset: whatever this run did not build stays
+          old a README.md
+          old a javadoc/RemovedClass.html
+          old a pitest/index.html
+          old a prs/99999/javadoc/index.html
+
+          # scenario b, reset: whatever this run did not build is removed
+          gone b README.md
+          gone b javadoc/RemovedClass.html
+          gone b pitest
+          gone b prs/99999
+
+          if [ "${failures}" -gt 0 ]; then
+            echo "${failures} checks failed"
+            exit 1
+          fi
+          echo "All checks passed."
+
+  cleanup:
+    name: Delete scratch branches
+    needs: [verify]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: git push origin --delete "${SCRATCH}-a" "${SCRATCH}-b" || true
