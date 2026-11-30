@@ -6,6 +6,17 @@ name: "02-gh-pages-rebuild"
 # (04-gh-pages-rebuild-part-2.yml), called next by the same wrapper, publishes
 # the artifacts of this run in one commit.  See ucsb-cs156/workflows#61.
 #
+# Chromatic is NOT run unless the caller asks for it with CHROMATIC:
+#
+#   none  (default) no Chromatic; part 2 keeps the pages already on the site
+#   main  run Chromatic for main only
+#   all   run Chromatic for main and for each open PR
+#
+# The Chromatic pages on the site are links to builds that Chromatic keeps, and
+# workflows 53 and 55 refresh them on every frontend push.  Running Chromatic
+# here can cost snapshots, so it is for the rare case where those pages are
+# missing and cannot wait for the next push.  See ucsb-cs156/workflows#66.
+#
 # Example wrapper, .github/workflows/02-gh-pages-rebuild.yml in a project repo:
 #
 #   name: "02-gh-pages-rebuild: Rebuild gh-pages site"
@@ -15,6 +26,14 @@ name: "02-gh-pages-rebuild"
 #         reset:
 #           type: boolean
 #           description: full reset of site?
+#         chromatic:
+#           type: choice
+#           description: "run Chromatic too? Normally not needed, and it can cost snapshots. all = main and each open PR"
+#           default: none
+#           options:
+#             - none
+#             - main
+#             - all
 #   permissions:
 #     contents: write
 #     pages: write
@@ -27,6 +46,7 @@ name: "02-gh-pages-rebuild"
 #         JAVA_DISTRIBUTION: ${{ vars.JAVA_DISTRIBUTION || 'temurin' }}
 #         TIMEOUT_PITEST: 30
 #         TIMEOUT_STRYKER: 80
+#         CHROMATIC: ${{ inputs.chromatic }}
 #       secrets:
 #         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 #         CHROMATIC_PROJECT_TOKEN: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
@@ -45,8 +65,8 @@ on:
     secrets:
       GH_TOKEN:
         required: true
-      CHROMATIC_PROJECT_TOKEN:
-        required: true
+      CHROMATIC_PROJECT_TOKEN: # only used when CHROMATIC is main or all
+        required: false
       TEST_PROPERTIES:
         required: false
     inputs:
@@ -78,6 +98,16 @@ on:
         required: false
         type: boolean
         default: true
+      CHROMATIC:
+        description: "Run Chromatic too: none (default), main, or all (main and each open PR). It can cost snapshots."
+        required: false
+        type: string
+        default: none
+      EXTERNALS:
+        description: Only used when Chromatic runs. Globs, one per line, relative to the repository root; as in workflows 53 and 55.
+        required: false
+        type: string
+        default: 'frontend/public/**'
       RESET_GH_PAGES: # no longer used here: the reset happens in part 2. Kept so that existing callers keep working.
         required: false
         type: boolean
@@ -102,6 +132,15 @@ jobs:
       pull_requests: ${{ steps.get-prs.outputs.pull_requests }}
 
     steps:
+    - name: Check the CHROMATIC input
+      env:
+        CHROMATIC: ${{ inputs.CHROMATIC }}
+      run: |
+        case "${CHROMATIC}" in
+          none|main|all) echo "CHROMATIC: ${CHROMATIC}" ;;
+          *) echo "::error title=Unknown value for CHROMATIC::CHROMATIC must be none, main or all, but it is '${CHROMATIC}'."
+             exit 1 ;;
+        esac
     - name: Say where the reset happens now
       if: ${{ inputs.RESET_GH_PAGES }}
       run: |
@@ -158,7 +197,7 @@ jobs:
     name: b - Chromatic (main)
     runs-on: ubuntu-latest
     needs: [initialize]
-    if: ${{inputs.FRONTEND}}
+    if: ${{ inputs.FRONTEND && (inputs.CHROMATIC == 'main' || inputs.CHROMATIC == 'all') }}
     env:
       destination: frontend/chromatic_static   
 
@@ -186,7 +225,13 @@ jobs:
           # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
-          forceRebuild: true
+          # The same TurboSnap settings as workflows 53 and 55, and no forceRebuild:
+          # for a commit whose build has already passed, Chromatic builds nothing
+          # and gives back that build's URLs, which costs no snapshots.
+          onlyChanged: true
+          externals: ${{ inputs.EXTERNALS }}
+          storybookBaseDir: frontend
+          zip: true
 
     # Chromatic makes no new build when it has already built this commit, or
     # when TurboSnap finds no story affected, and then reports no URLs.  A
@@ -500,7 +545,7 @@ jobs:
     name: b - Chromatic (${{ matrix.value.number }}, ${{ matrix.value.headRefName }})
     runs-on: ubuntu-latest
     needs: [initialize]
-    if: ${{inputs.FRONTEND && needs.initialize.outputs.pull_requests != '[]' && needs.initialize.outputs.pull_requests != '' }} 
+    if: ${{ inputs.FRONTEND && inputs.CHROMATIC == 'all' && needs.initialize.outputs.pull_requests != '[]' && needs.initialize.outputs.pull_requests != '' }}
 
     env:
       destination: frontend/prs/${{ matrix.value.number }}/chromatic  
@@ -538,6 +583,13 @@ jobs:
       working-directory: ./frontend
       run: npm ci
 
+    # For a manual run, the Chromatic action reports the commit and the branch
+    # that the workflow was started from, not what is checked out.  Left alone,
+    # this PR's Storybook would be recorded as a build of main.
+    - name: Find the commit that is checked out
+      id: head
+      run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
     - name: Run Chromatic
       id: run_chromatic
       uses: chromaui/action@latest
@@ -545,6 +597,13 @@ jobs:
           # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
+          branchName: ${{ matrix.value.headRefName }}
+          chromaticSha: ${{ steps.head.outputs.sha }}
+          # The same TurboSnap settings as workflows 53 and 55, and no forceRebuild.
+          onlyChanged: true
+          externals: ${{ inputs.EXTERNALS }}
+          storybookBaseDir: frontend
+          zip: true
 
     # Chromatic makes no new build when it has already built this commit, or
     # when TurboSnap finds no story affected, and then reports no URLs.  A
