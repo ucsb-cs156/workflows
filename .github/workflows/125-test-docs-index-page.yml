@@ -98,6 +98,9 @@ jobs:
           has '<title>proj-example</title>'
           has '<h1>Documentation for proj-example</h1>'
           has 'https://github.com/ucsb-cs156/proj-example/actions'
+          has 'table, th, td {'
+          has 'text-align: center;'
+          has 'padding: 2px;'
           # no Liquid tag was left unprocessed
           count 0 '{%'
           count 0 '{{'
