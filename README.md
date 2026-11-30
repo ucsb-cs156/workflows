@@ -31,6 +31,10 @@ Each workflow starts with a comment showing an example invocation.
   on the Storybook in `frontend/` (for pushes to main, and for each pull request) and publish a
   redirect page to the repo's GitHub Pages site (`chromatic/` for main, `prs/<N>/chromatic/` for
   PRs). The caller passes the `CHROMATIC_PROJECT_TOKEN` secret and must grant `contents: write`.
+  Chromatic bills per snapshot, so both use TurboSnap by default: only the stories that a change
+  can affect are captured. The caller can pass `FULL_BUILD: true` (usually from a checkbox on its
+  manual-run form) to capture every story, and `EXTERNALS`, a list of globs for files that no
+  story imports but that change how stories render (default `frontend/public/**`).
   These replace the local copies of the two workflows that each project repo used to carry.
 * `110-release-autograder.yml`: builds the Gradescope `<assignment>-Autograder-<tag>.zip` of an
   autograder repository (jpa00, jpa01, jpa02, jpa03, team01, team02, ...) and attaches it to the
