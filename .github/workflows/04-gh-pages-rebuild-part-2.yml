@@ -80,7 +80,7 @@ jobs:
     # The index page is the docs-index folder of ucsb-cs156/workflows: one copy
     # for every project repo (ucsb-cs156/workflows#62).  A frontend/docs-index
     # folder in the calling repo is no longer read.
-    # Keep this step identical in workflows 01 and 04.
+    # Workflow 01 has the same step, and also fetches the python folder.
     - name: Get the index page from ucsb-cs156/workflows
       uses: actions/checkout@v7
       with:
