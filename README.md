@@ -25,6 +25,14 @@ Each workflow starts with a comment showing an example invocation.
   wrapper should call part 2 with `if: ${{ !cancelled() }}`, so that one failed or timed-out build
   does not keep the other reports from being published (example at the top of `02`).
   `123-test-gh-pages-rebuild.yml` tests part 2 against scratch branches of this repo.
+* `08-rerun-pr-checks.yml`: started by hand in this repository. Given the URL of a pull request
+  in any course repository (`ucsb-cs156` or `ucsb-cs156-*`), it re-runs all jobs of that pull
+  request's finished workflow runs, so that they pick up the current `@main` of the reusable
+  workflows here; runs still in progress are left alone, and `00 - All Checks Pass` goes last.
+  Inputs choose all finished runs or only the failed ones, a pattern of workflows to skip
+  (`chromatic` by default, because of its cost), and a dry run that only lists what would be
+  re-run. It needs the `PAT` secret. The header of the file lists what to know before using it;
+  the rules are in `python/rerun_pr_checks.py` (tests in `python/test_rerun_pr_checks.py`).
 * `37-frontend-storybook-coverage.yml`: reports which React components and pages under
   `frontend/src/main` have no matching story under `frontend/src/stories` (one-to-one directory
   mirroring convention), as a table in the job summary of each run, and publishes an HTML copy to
