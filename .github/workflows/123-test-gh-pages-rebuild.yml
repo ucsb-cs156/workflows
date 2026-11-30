@@ -14,12 +14,17 @@ name: "123-test-gh-pages-rebuild: part 2 publishes what this run built, in one c
 #
 # The fake part 1 leaves out pitest for main, and builds only three reports for
 # one open PR of this repo (none for the others), the way a real rebuild does
-# when a build job fails or times out.
+# when a build job fails or times out.  It uploads a Chromatic page for main
+# only, since a real part 1 makes none unless asked to.
 #
 # The test passes when, in both scenarios, part 2 published every report that
 # THIS run uploaded, in a single commit, to the folders the site serves them
 # from, and published nothing else; the old site survives in scenario a and is
 # gone in scenario b.  See ucsb-cs156/workflows#61.
+#
+# The one thing that must survive the reset is the Chromatic page of an open
+# PR that this run made no new page for, unless it is a redirect to
+# "undefined".  See ucsb-cs156/workflows#66.
 #
 # Not covered here, because a job that must fail would make every run of this
 # test red: when the run has no report artifacts at all, part 2 fails and
@@ -47,17 +52,28 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       pr: ${{ steps.pr.outputs.pr }}
+      pr2: ${{ steps.pr.outputs.pr2 }}
     steps:
       - uses: actions/checkout@v7
-      - name: Pick the open PR that the fake part 1 builds reports for
+      - name: Pick the open PRs that the test uses
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # pr: the fake part 1 builds reports for it, and the old site has a
+          #     Chromatic page for it.
+          # pr2 (when a second PR is open): the old site has a Chromatic page for
+          #     it that redirects to "undefined".
           pr=$(gh pr list -s open --json number --jq 'map(.number) | min // empty')
+          pr2=$(gh pr list -s open --json number --jq 'map(.number) | if length > 1 then max else empty end')
           echo "PR with reports: ${pr:-none (no PR is open)}"
+          echo "PR with a broken Chromatic page: ${pr2:-none (fewer than two PRs are open)}"
           echo "pr=${pr}" >> "$GITHUB_OUTPUT"
+          echo "pr2=${pr2}" >> "$GITHUB_OUTPUT"
       - name: Seed one scratch branch per scenario with an old site
+        env:
+          PR: ${{ steps.pr.outputs.pr }}
+          PR2: ${{ steps.pr.outputs.pr2 }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -70,6 +86,16 @@ jobs:
           echo "old javadoc index" > javadoc/index.html
           echo "old pitest report" > pitest/index.html
           echo "report of a PR that was closed long ago" > prs/99999/javadoc/index.html
+          if [ -n "${PR}" ]; then
+            mkdir -p "prs/${PR}/chromatic"
+            echo "<meta http-equiv=refresh content=0;url=https://example.com/old-storybook-of-the-pr>" > "prs/${PR}/chromatic/index.html"
+            echo "<meta http-equiv=refresh content=0;url=https://example.com/old-build-of-the-pr>" > "prs/${PR}/chromatic/build.html"
+          fi
+          if [ -n "${PR2}" ]; then
+            mkdir -p "prs/${PR2}/chromatic"
+            echo "<meta http-equiv=refresh content=0;url=undefined>" > "prs/${PR2}/chromatic/index.html"
+            echo "<meta http-equiv=refresh content=0;url=undefined>" > "prs/${PR2}/chromatic/build.html"
+          fi
           git add -A
           git commit --quiet -m "Old site for rebuild test run ${GITHUB_RUN_ID}"
           git push origin "HEAD:refs/heads/${SCRATCH}-a" "HEAD:refs/heads/${SCRATCH}-b"
@@ -185,6 +211,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       PR: ${{ needs.setup.outputs.pr }}
+      PR2: ${{ needs.setup.outputs.pr2 }}
     steps:
       - uses: actions/checkout@v7
       - name: Both calls of part 2 must have succeeded
@@ -275,10 +302,19 @@ jobs:
               new "${s}" "prs/${PR}/stryker/mutation.html"
               gone "${s}" "prs/${PR}/jacoco"
               gone "${s}" "prs/${PR}/pitest"
-              gone "${s}" "prs/${PR}/chromatic"
               gone "${s}" "prs/${PR}/storybook-coverage"
+              # no new Chromatic page for the PR: the old one is kept, reset or not
+              old "${s}" "prs/${PR}/chromatic/index.html"
+              old "${s}" "prs/${PR}/chromatic/build.html"
             fi
           done
+
+          # a Chromatic page that redirects to "undefined" is not kept: without
+          # the reset it just stays where it is, with the reset it goes
+          if [ -n "${PR2}" ]; then
+            old a "prs/${PR2}/chromatic/index.html"
+            gone b "prs/${PR2}/chromatic"
+          fi
 
           # scenario a, no reset: whatever this run did not build stays
           old a README.md

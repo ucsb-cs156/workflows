@@ -6,6 +6,13 @@ name: "02-gh-pages-rebuild"
 # (04-gh-pages-rebuild-part-2.yml), called next by the same wrapper, publishes
 # the artifacts of this run in one commit.  See ucsb-cs156/workflows#61.
 #
+# Chromatic is NOT run unless the caller passes CHROMATIC: true.  The Chromatic
+# pages on the site are links to builds that Chromatic keeps; workflows 53 and
+# 55 refresh them on every frontend push, and part 2 keeps the ones that are
+# already published.  Running Chromatic here can cost snapshots (one build for
+# main and one for each open PR), so it is for the rare case where those pages
+# are missing and cannot wait for the next push.  See ucsb-cs156/workflows#66.
+#
 # Example wrapper, .github/workflows/02-gh-pages-rebuild.yml in a project repo:
 #
 #   name: "02-gh-pages-rebuild: Rebuild gh-pages site"
@@ -15,6 +22,10 @@ name: "02-gh-pages-rebuild"
 #         reset:
 #           type: boolean
 #           description: full reset of site?
+#         chromatic:
+#           type: boolean
+#           default: false
+#           description: "also run Chromatic for main and each open PR? (normally not needed; can cost snapshots)"
 #   permissions:
 #     contents: write
 #     pages: write
@@ -27,6 +38,7 @@ name: "02-gh-pages-rebuild"
 #         JAVA_DISTRIBUTION: ${{ vars.JAVA_DISTRIBUTION || 'temurin' }}
 #         TIMEOUT_PITEST: 30
 #         TIMEOUT_STRYKER: 80
+#         CHROMATIC: ${{ inputs.chromatic }}
 #       secrets:
 #         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 #         CHROMATIC_PROJECT_TOKEN: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
@@ -45,8 +57,8 @@ on:
     secrets:
       GH_TOKEN:
         required: true
-      CHROMATIC_PROJECT_TOKEN:
-        required: true
+      CHROMATIC_PROJECT_TOKEN: # only used when CHROMATIC is true
+        required: false
       TEST_PROPERTIES:
         required: false
     inputs:
@@ -78,6 +90,16 @@ on:
         required: false
         type: boolean
         default: true
+      CHROMATIC:
+        description: Also run Chromatic for main and for each open PR. Off by default, because it can cost snapshots.
+        required: false
+        type: boolean
+        default: false
+      EXTERNALS:
+        description: Only with CHROMATIC. Globs, one per line, relative to the repository root; as in workflows 53 and 55.
+        required: false
+        type: string
+        default: 'frontend/public/**'
       RESET_GH_PAGES: # no longer used here: the reset happens in part 2. Kept so that existing callers keep working.
         required: false
         type: boolean
@@ -158,7 +180,7 @@ jobs:
     name: b - Chromatic (main)
     runs-on: ubuntu-latest
     needs: [initialize]
-    if: ${{inputs.FRONTEND}}
+    if: ${{ inputs.FRONTEND && inputs.CHROMATIC }}
     env:
       destination: frontend/chromatic_static   
 
@@ -186,7 +208,13 @@ jobs:
           # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
-          forceRebuild: true
+          # The same TurboSnap settings as workflows 53 and 55, and no forceRebuild:
+          # for a commit whose build has already passed, Chromatic builds nothing
+          # and gives back that build's URLs, which costs no snapshots.
+          onlyChanged: true
+          externals: ${{ inputs.EXTERNALS }}
+          storybookBaseDir: frontend
+          zip: true
 
     # Chromatic makes no new build when it has already built this commit, or
     # when TurboSnap finds no story affected, and then reports no URLs.  A
@@ -500,7 +528,7 @@ jobs:
     name: b - Chromatic (${{ matrix.value.number }}, ${{ matrix.value.headRefName }})
     runs-on: ubuntu-latest
     needs: [initialize]
-    if: ${{inputs.FRONTEND && needs.initialize.outputs.pull_requests != '[]' && needs.initialize.outputs.pull_requests != '' }} 
+    if: ${{ inputs.FRONTEND && inputs.CHROMATIC && needs.initialize.outputs.pull_requests != '[]' && needs.initialize.outputs.pull_requests != '' }}
 
     env:
       destination: frontend/prs/${{ matrix.value.number }}/chromatic  
@@ -538,6 +566,13 @@ jobs:
       working-directory: ./frontend
       run: npm ci
 
+    # For a manual run, the Chromatic action reports the commit and the branch
+    # that the workflow was started from, not what is checked out.  Left alone,
+    # this PR's Storybook would be recorded as a build of main.
+    - name: Find the commit that is checked out
+      id: head
+      run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
     - name: Run Chromatic
       id: run_chromatic
       uses: chromaui/action@latest
@@ -545,6 +580,13 @@ jobs:
           # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
+          branchName: ${{ matrix.value.headRefName }}
+          chromaticSha: ${{ steps.head.outputs.sha }}
+          # The same TurboSnap settings as workflows 53 and 55, and no forceRebuild.
+          onlyChanged: true
+          externals: ${{ inputs.EXTERNALS }}
+          storybookBaseDir: frontend
+          zip: true
 
     # Chromatic makes no new build when it has already built this commit, or
     # when TurboSnap finds no story affected, and then reports no URLs.  A

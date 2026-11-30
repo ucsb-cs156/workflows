@@ -16,6 +16,11 @@ name: "04-gh-pages-rebuild-part-2"
 #   * A report that was not built in this run is not published.  It is listed
 #     in a warning and in the job summary.  If no report at all was built, the
 #     job fails and publishes nothing.
+#   * Chromatic pages are the exception.  They are links to builds that
+#     Chromatic keeps, and part 1 only makes new ones when asked to (and even
+#     then only when Chromatic makes a build).  Where this run has no new page,
+#     the one already on the branch is published again unchanged, so that a
+#     reset does not remove it.  See ucsb-cs156/workflows#66.
 #
 # The wrapper should call this workflow with `if: ${{ !cancelled() }}`, so that
 # a failure or a timeout in one build job of part 1 does not keep the reports
@@ -146,6 +151,7 @@ jobs:
         FRONTEND: ${{ inputs.FRONTEND }}
         BACKEND: ${{ inputs.BACKEND }}
         RESET: ${{ inputs.RESET_GH_PAGES }}
+        BRANCH: ${{ inputs.GH_PAGES_BRANCH }}
       run: |
         # Part 1 uploads <letter>-<report> for main and prs-<N>-<letter>-<report>
         # for PR <N>.  The contents of each artifact go to <report>/ or to
@@ -165,7 +171,27 @@ jobs:
 
         published=0
         not_built=0
+        kept=0
+        no_page=0
         missing=() # one entry per row of the table that lacks a report
+
+        # keep_chromatic <site folder prefix>: copy the Chromatic page that is
+        # already on the branch (two redirect files) into site/, so that it is
+        # published again unchanged.  Fails if there is none, or if it is one of
+        # the redirects to "undefined" that older versions of the rebuild made.
+        keep_chromatic() {
+          local folder="${1}chromatic" file
+          mkdir -p "site/${folder}"
+          for file in index.html build.html; do
+            if ! gh api -H "Accept: application/vnd.github.raw" \
+                   "repos/${GITHUB_REPOSITORY}/contents/${folder}/${file}?ref=${BRANCH}" \
+                   > "site/${folder}/${file}" 2>/dev/null ||
+               grep -q 'url=undefined' "site/${folder}/${file}"; then
+              rm -rf "site/${folder}"
+              return 1
+            fi
+          done
+        }
 
         # row <label> <artifact name prefix> <site folder prefix>
         row() {
@@ -180,13 +206,21 @@ jobs:
               cp -r "${src}/." "site/${site_prefix}${folder}/"
               published=$((published + 1))
               line+=" published |"
+            elif [ "${report}" = b-chromatic ]; then
+              if keep_chromatic "${site_prefix}"; then
+                kept=$((kept + 1))
+                line+=" kept |"
+              else
+                no_page=$((no_page + 1))
+                line+=" no page |"
+              fi
             else
               row_missing+=("${folder}")
               not_built=$((not_built + 1))
               line+=" **not built** |"
             fi
           done
-          if [ "${#row_missing[@]}" -eq "${#reports[@]}" ]; then
+          if [ "${#row_missing[@]}" -gt 0 ] && [ "${#row_missing[@]}" -eq "${built_reports}" ]; then
             missing+=("${label}: all")
           elif [ "${#row_missing[@]}" -gt 0 ]; then
             list=$(printf '%s, ' "${row_missing[@]}")
@@ -197,9 +231,11 @@ jobs:
 
         header="| |"
         rule="|---|"
+        built_reports=0 # the reports that part 1 always builds: all but chromatic
         for report in "${reports[@]}"; do
           header+=" ${report#?-} |"
           rule+="---|"
+          if [ "${report}" != b-chromatic ]; then built_reports=$((built_reports + 1)); fi
         done
         {
           echo "### What this rebuild publishes"
@@ -235,7 +271,13 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
           echo "::warning title=Reports not built in this run: ${not_built}::Not published, because this run has no artifact for them: ${list}. ${consequence}"
         fi
-        echo "Reports to publish: ${published}. Not built: ${not_built}."
+        if [ "$((kept + no_page))" -gt 0 ]; then
+          {
+            echo ""
+            echo "In the chromatic column, **kept** means that this run made no new Chromatic page, so the one already on the site is published again unchanged. **no page** means that the site has none for that branch; workflow 53 (main) or 55 (a PR) publishes one on the next frontend push."
+          } >> "${GITHUB_STEP_SUMMARY}"
+        fi
+        echo "Reports to publish: ${published}. Not built: ${not_built}. Chromatic pages kept: ${kept}."
 
     - name: Deploy 🚀
       uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
