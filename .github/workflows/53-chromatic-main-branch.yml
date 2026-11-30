@@ -9,18 +9,36 @@
 # name: "53-chromatic-main-branch: Update chromatic when main branch changes"
 # on:
 #   workflow_dispatch:
+#     inputs:
+#       full_build:
+#         description: "Full build: capture every story, not only those affected by recent changes"
+#         type: boolean
+#         default: false
 #   push:
 #     branches: [ main ]
 #     paths:
 #       - frontend/**
+#       - '!frontend/docs-index/**'
 #       - .github/workflows/53-chromatic-main-branch.yml
 # permissions:
 #   contents: write
 # jobs:
 #   chromatic-main:
 #     uses: ucsb-cs156/workflows/.github/workflows/53-chromatic-main-branch.yml@main
+#     with:
+#       # false for pushes; the value of the checkbox for manual runs
+#       FULL_BUILD: ${{ inputs.full_build || false }}
+#       # Optional.  One glob per line, relative to the root of the repository.
+#       # This list replaces the default, which is frontend/public/**
+#       EXTERNALS: |
+#         frontend/public/**
 #     secrets:
 #       CHROMATIC_PROJECT_TOKEN: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
+#
+# Chromatic bills per snapshot, so by default this workflow uses TurboSnap: only
+# the stories that the change can affect are captured.  TurboSnap decides from
+# the import graph, so it cannot see a change in a file that no story imports.
+# List such files in EXTERNALS, and use FULL_BUILD when in doubt.
 
 name: "53-chromatic-main-branch: Update chromatic when main branch changes"
 
@@ -34,6 +52,16 @@ on:
         required: false
         type: number
         default: 30
+      FULL_BUILD:
+        description: Capture every story on this run, instead of only the stories affected by the change
+        required: false
+        type: boolean
+        default: false
+      EXTERNALS:
+        description: Globs, one per line, relative to the repository root. A change to a matching file makes the build a full one.
+        required: false
+        type: string
+        default: 'frontend/public/**'
 
 permissions:
   contents: write
@@ -68,13 +96,21 @@ jobs:
           # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
-          # No forceRebuild: when Chromatic already has a build for this commit (a
-          # re-run or a manual run) it skips, which costs no snapshots, and the
-          # check below then leaves the published page as it is.
+          # TurboSnap (onlyChanged): capture only the stories that the change can
+          # affect, and copy the rest from the baseline.  See ucsb-cs156/workflows#59.
+          onlyChanged: ${{ !inputs.FULL_BUILD }}
+          # Files that no story imports but that change how stories render, such as
+          # Storybook's static directory.  Chromatic rejects this without onlyChanged.
+          externals: ${{ !inputs.FULL_BUILD && inputs.EXTERNALS || '' }}
+          storybookBaseDir: frontend
+          zip: true
+          # Without this, Chromatic does nothing for a commit whose build has
+          # already passed, and a person who ticked "full build" would get no build.
+          forceRebuild: ${{ inputs.FULL_BUILD }}
 
-      # With TurboSnap, Chromatic skips the build when no story is affected by the
-      # change, and then reports no URLs.  Publishing a redirect to "undefined"
-      # would break the page, so in that case the published page is left as it is.
+      # When no story is affected by the change, Chromatic makes no build and
+      # reports no URLs.  Publishing a redirect to "undefined" would break the
+      # page, so in that case the published page is left as it is.
       - name: Check whether Chromatic made a build
         id: built
         env:
@@ -84,7 +120,7 @@ jobs:
           echo "Chromatic build URL: ${BUILD_URL}"
           echo "Storybook URL: ${STORYBOOK_URL}"
           if [ -z "${STORYBOOK_URL}" ] || [ "${STORYBOOK_URL}" = "undefined" ]; then
-            echo "::notice::Chromatic made no new build (TurboSnap skips it when no story is affected), so the published redirect page is left unchanged."
+            echo "::notice::Chromatic made no build, because no story is affected by this change. The published redirect page is left as it is."
             echo "built=false" >> "$GITHUB_OUTPUT"
           else
             echo "built=true" >> "$GITHUB_OUTPUT"
