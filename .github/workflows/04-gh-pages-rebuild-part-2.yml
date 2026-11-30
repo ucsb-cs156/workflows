@@ -54,11 +54,11 @@ on:
         required: false
         type: string
         default: gh-pages
-      DOCS_INDEX_DIR:
-        description: Folder with the index page. Default is frontend/docs-index, or else docs-index.
+      DOCS_INDEX_REF:
+        description: Branch, tag or commit of ucsb-cs156/workflows to take the index page from. Only for trying out a change to the page before it is merged.
         required: false
         type: string
-        default: ''
+        default: main
 
 env:
   GH_TOKEN: ${{ github.token }}
@@ -77,23 +77,27 @@ jobs:
       with:
         fetch-depth: 1
 
+    # The index page is the docs-index folder of ucsb-cs156/workflows: one copy
+    # for every project repo (ucsb-cs156/workflows#62).  A frontend/docs-index
+    # folder in the calling repo is no longer read.
+    # Keep this step identical in workflows 01 and 04.
+    - name: Get the index page from ucsb-cs156/workflows
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: ${{ inputs.DOCS_INDEX_REF }}
+        path: .ucsb-cs156-workflows
+        sparse-checkout: docs-index
+
     - name: Compose the index page (docs-index, with the open PRs in _config.yml)
       env:
-        DOCS_INDEX_DIR: ${{ inputs.DOCS_INDEX_DIR }}
+        DOCS_INDEX_REF: ${{ inputs.DOCS_INDEX_REF }}
       run: |
-        if [ -z "${DOCS_INDEX_DIR}" ]; then
-          if [ -d frontend/docs-index ]; then
-            DOCS_INDEX_DIR=frontend/docs-index
-          elif [ -d docs-index ]; then
-            DOCS_INDEX_DIR=docs-index
-          fi
-        fi
-        if [ -z "${DOCS_INDEX_DIR}" ] || [ ! -d "${DOCS_INDEX_DIR}" ]; then
-          echo "::error::docs-index directory not found (looked for ${DOCS_INDEX_DIR:-frontend/docs-index and docs-index})."
+        DOCS_INDEX_DIR=.ucsb-cs156-workflows/docs-index
+        if [ ! -f "${DOCS_INDEX_DIR}/index.md" ]; then
+          echo "::error::The index page was not found in the docs-index folder of ucsb-cs156/workflows at '${DOCS_INDEX_REF}'."
           exit 1
         fi
-        echo "Using the index page in ${DOCS_INDEX_DIR}"
-        CONFIG_YML=${DOCS_INDEX_DIR}/_config.yml
         OWNER_PLUS_REPOSITORY=${{ github.repository }}
         OWNER=${{ github.repository_owner }}
         REPOSITORY=${OWNER_PLUS_REPOSITORY/$OWNER\//}
@@ -113,14 +117,14 @@ jobs:
               frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/"))),
               frontendSrc: (($paths | length) >= 100 or any($paths[]; startswith("frontend/src/")))
             } ]')
+        mkdir -p site
+        cp -r "${DOCS_INDEX_DIR}"/* site
         {
           echo "repo: ${OWNER_PLUS_REPOSITORY}"
           echo "owner: ${OWNER}"
           echo "repo_name: ${REPOSITORY}"
           echo "pull_requests: ${PULL_REQUESTS}"
-        } >> "${CONFIG_YML}"
-        mkdir -p site
-        cp -r "${DOCS_INDEX_DIR}"/* site
+        } >> site/_config.yml
         echo "${PULL_REQUESTS}" | jq -r '.[].number' > "${RUNNER_TEMP}/open-pr-numbers.txt"
         echo "Open PRs: $(tr '\n' ' ' < "${RUNNER_TEMP}/open-pr-numbers.txt")"
 

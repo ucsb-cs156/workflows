@@ -36,7 +36,7 @@ on:
     paths:
       - '.github/workflows/04-gh-pages-rebuild-part-2.yml'
       - '.github/workflows/123-test-gh-pages-rebuild.yml'
-      - '.github/test-fixtures/docs-index/**'
+      - 'docs-index/**'
 
 permissions:
   contents: write # push and delete the scratch branches
@@ -189,7 +189,7 @@ jobs:
     uses: ./.github/workflows/04-gh-pages-rebuild-part-2.yml
     with:
       GH_PAGES_BRANCH: zz-test-gh-pages-rebuild-${{ github.run_id }}-${{ github.run_attempt }}-a
-      DOCS_INDEX_DIR: .github/test-fixtures/docs-index
+      DOCS_INDEX_REF: ${{ github.sha }} # the index page of the commit under test, not the one on main
     secrets:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -199,7 +199,7 @@ jobs:
     uses: ./.github/workflows/04-gh-pages-rebuild-part-2.yml
     with:
       GH_PAGES_BRANCH: zz-test-gh-pages-rebuild-${{ github.run_id }}-${{ github.run_attempt }}-b
-      DOCS_INDEX_DIR: .github/test-fixtures/docs-index
+      DOCS_INDEX_REF: ${{ github.sha }} # the index page of the commit under test, not the one on main
       RESET_GH_PAGES: true
     secrets:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -274,12 +274,15 @@ jobs:
             new "${s}" stryker/mutation.html
             new "${s}" storybook-coverage/index.html
 
-            # the index page, with the settings that the page needs
-            if git show "origin/scenario-${s}:index.md" | grep -q "docs-index fixture"; then
-              echo "ok  ${s}  published        index.md"
-            else
-              bad "scenario ${s}: index.md is not the one from the docs-index folder"
-            fi
+            # the index page: the docs-index folder of this repository, at the
+            # commit under test, with the settings that the page needs
+            for f in index.md _includes/report-cell.html _layouts/default.html; do
+              if git show "origin/scenario-${s}:${f}" 2>/dev/null | cmp -s - "docs-index/${f}"; then
+                echo "ok  ${s}  published        ${f}"
+              else
+                bad "scenario ${s}: ${f} is not the one from the docs-index folder of this repository"
+              fi
+            done
             config=$(git show "origin/scenario-${s}:_config.yml")
             if echo "${config}" | grep -q "^repo: ${GITHUB_REPOSITORY}$" &&
                echo "${config}" | grep -q '^pull_requests: \['; then
