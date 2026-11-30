@@ -1,0 +1,164 @@
+name: "08-rerun-pr-checks: Re-run the finished checks of a pull request"
+
+# Started by hand, in this repository.  Give it the URL of a pull request in
+# any course repository (ucsb-cs156 or ucsb-cs156-*), and it re-runs that pull
+# request's finished GitHub Actions workflow runs.  Runs that are still queued
+# or in progress are left alone.  See ucsb-cs156/workflows#60.
+#
+# When to use it
+#
+#   * After a reusable workflow in this repository was fixed.  Project and team
+#     repos call the workflows here at @main, so a fix takes effect for new
+#     runs at once, but pull requests that already failed still show the old
+#     failure.  A full re-run picks up the current @main version.
+#   * After fixing something outside the code: a secret, a repository variable,
+#     an expired token, an outage at GitHub or at another service.
+#   * To help a team: a pull request has about fifteen workflows, and re-running
+#     them by hand means opening each one in that repo's Actions tab.
+#
+# What to know before you run it
+#
+#   * Same commit, not a fresh merge.  A re-run uses the commit that the run
+#     was made for.  It does not include what has been merged to main since.
+#     To test a pull request against the current main, update its branch.
+#   * Always "re-run all jobs", never "re-run failed jobs".  Only a full re-run
+#     picks up the current @main version of a reusable workflow.
+#   * Only GitHub Actions workflow runs.  Checks that other services attach to
+#     a pull request, such as Chromatic's "UI Tests" and "Storybook Publish",
+#     cannot be re-run this way.  They update when the workflow that feeds them
+#     runs again.
+#   * Chromatic is excluded by default, because of its cost.  When workflow 55
+#     is re-run for a commit that Chromatic has already built, Chromatic skips
+#     the build if the earlier one passed; if the earlier build is still
+#     waiting for review, or failed, it can capture every snapshot again (910
+#     in proj-ta-apply).  Clear the "exclude" input only when that is intended.
+#   * "00 - All Checks Pass" is re-run last, after the other re-runs have
+#     started, and whenever any other run is re-run: it reads the results of
+#     the others, so started too early it would report the old ones.
+#   * Only runs that the pull request triggered.  Runs on main for the same
+#     commit (deployments, for example) are never touched, and a closed or
+#     merged pull request is refused.
+#   * Re-running successful runs has side effects.  With "all finished",
+#     reports are published to gh-pages again (harmless), and a workflow that
+#     deploys the pull request's review app deploys it again.  Choose "failed
+#     or cancelled only", or add to the exclude pattern (it is a regular
+#     expression, e.g. "chromatic|dokku"), to avoid that.
+#   * GitHub does not re-run a run that is more than 30 days old.  Such runs
+#     are listed in the summary, not re-run.
+#
+# The job summary lists every workflow of the pull request with its previous
+# result and what was done.  Start with "dry run" checked to see that list
+# without re-running anything.
+#
+# Access: this workflow acts on other repositories, so it uses the PAT secret
+# (the one that 07-sync-a-PR.yml uses), not the default token.  The PAT must be
+# able to read and re-run Actions runs in the target repository (classic token:
+# "repo" scope; fine-grained token: "Actions: read and write"), and must be
+# authorized for each course organization.
+#
+# The selection rules are in python/rerun_pr_checks.py, with unit tests in
+# python/test_rerun_pr_checks.py (run by 121-python-unit-tests.yml).
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_url:
+        description: "URL of the pull request, e.g. https://github.com/ucsb-cs156/proj-dining/pull/194"
+        type: string
+        required: true
+      which:
+        description: "Which finished runs to re-run"
+        type: choice
+        default: all finished
+        options:
+          - all finished
+          - failed or cancelled only
+      exclude:
+        description: "Skip workflows whose name matches this pattern (case-insensitive). Chromatic is skipped by default because it can cost snapshots. Empty: skip nothing."
+        type: string
+        default: chromatic
+      dry_run:
+        description: "Dry run: only list what would be re-run"
+        type: boolean
+        default: false
+  # Self-test.  On a pull request that changes this workflow or its script, do
+  # a dry run against a real pull request.  It reads, and re-runs nothing.
+  pull_request:
+    paths:
+      - '.github/workflows/08-rerun-pr-checks.yml'
+      - 'python/rerun_pr_checks.py'
+
+permissions:
+  contents: read
+
+jobs:
+  rerun:
+    name: Re-run the checks
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      # Without this, an expired token shows up as an obscure error further down.
+      - name: Check that the PAT secret works
+        env:
+          GH_TOKEN: ${{ secrets.PAT }}
+        run: |
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error title=No PAT secret::This workflow needs the secret PAT of this repository (see the header of this file)."
+            exit 1
+          fi
+          if ! reason=$(gh api user --silent 2>&1); then
+            echo "::error title=The PAT secret does not work::GitHub refused it: ${reason}. It has probably expired. Create a new token (see the header of this file) and save it as the secret PAT of this repository."
+            exit 1
+          fi
+      - name: Re-run the finished checks of the pull request
+        env:
+          GH_TOKEN: ${{ secrets.PAT }}
+          PR_URL: ${{ inputs.pr_url }}
+          WHICH: ${{ inputs.which }}
+          EXCLUDE: ${{ inputs.exclude }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=(--pr-url "${PR_URL}" --which "${WHICH}" --exclude "${EXCLUDE}")
+          if [ "${DRY_RUN}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 python/rerun_pr_checks.py "${args[@]}"
+
+  self-test:
+    name: Self-test (dry run on a real pull request)
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      # Without this, an expired token shows up as an obscure error further down.
+      - name: Check that the PAT secret works
+        env:
+          GH_TOKEN: ${{ secrets.PAT }}
+        run: |
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error title=No PAT secret::This workflow needs the secret PAT of this repository (see the header of this file)."
+            exit 1
+          fi
+          if ! reason=$(gh api user --silent 2>&1); then
+            echo "::error title=The PAT secret does not work::GitHub refused it: ${reason}. It has probably expired. Create a new token (see the header of this file) and save it as the secret PAT of this repository."
+            exit 1
+          fi
+      - name: Dry run on an open pull request of proj-dining
+        env:
+          GH_TOKEN: ${{ secrets.PAT }}
+        run: |
+          url=$(gh pr list -R ucsb-cs156/proj-dining --state open --limit 1 --json url --jq '.[0].url // empty')
+          if [ -z "${url}" ]; then
+            echo "::notice::proj-dining has no open pull request, so there was nothing to try."
+            exit 0
+          fi
+          python3 python/rerun_pr_checks.py --pr-url "${url}" --dry-run
