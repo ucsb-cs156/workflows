@@ -1,8 +1,33 @@
-# This workflow updates the open PRs in
-# _config.yml each time a pull request is made
-# or there is a push to main.  It does not handle
-# the rebuild of the storybook or javadoc; that's handled
-# separately based on which files were modified.
+# This workflow publishes the index page of a project repo's GitHub Pages
+# site, with the table of open pull requests, each time a pull request is
+# opened or updated or there is a push to main.  It does not build the
+# reports that the page links to (storybook, javadoc, coverage, ...); those
+# are handled separately, based on which files were modified.
+#
+# The page itself is the docs-index folder of THIS repository
+# (ucsb-cs156/workflows): one copy for every project repo, so a change to the
+# page is one pull request here.  A frontend/docs-index folder in the calling
+# repo is no longer read.  See ucsb-cs156/workflows#62.
+#
+# Example invocation:
+#
+# name: "01-gh-pages-pr-table: Rebuild table of PRs"
+# on:
+#   workflow_dispatch:
+#   pull_request:
+#     branches: [ main ]
+#   push:
+#     branches: [ main ]
+# permissions:
+#   contents: write
+#   pages: write
+#   id-token: write
+#   pull-requests: read
+# jobs:
+#   call-gh-pages-pr-table:
+#     uses: ucsb-cs156/workflows/.github/workflows/01-gh-pages-pr-table.yml@main
+#     secrets:
+#       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 name: "01-gh-pages-pr-table: Rebuild table of PRs"
 on:
@@ -10,7 +35,13 @@ on:
     secrets:
       GH_TOKEN:
         required: true
-          
+    inputs:
+      DOCS_INDEX_REF:
+        description: Branch, tag or commit of ucsb-cs156/workflows to take the index page from. Only for trying out a change to the page before it is merged.
+        required: false
+        type: string
+        default: main
+
 
 permissions:
   contents: write
@@ -18,7 +49,7 @@ permissions:
   id-token: write
   pull-requests: read
 
-jobs: 
+jobs:
   build-basic-site:
     name: Build Basic Site
     runs-on: ubuntu-latest
@@ -29,25 +60,28 @@ jobs:
       with:
         fetch-depth: 1
 
-    - name: Create site directory and copy docs-index files
+    # Keep this step identical in workflows 01 and 04.
+    - name: Get the index page from ucsb-cs156/workflows
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: ${{ inputs.DOCS_INDEX_REF }}
+        path: .ucsb-cs156-workflows
+        sparse-checkout: docs-index
+
+    - name: Compose the index page (docs-index, with the open PRs in _config.yml)
       env:
         GH_TOKEN: ${{ secrets.GH_TOKEN }}
-      run: | 
+        DOCS_INDEX_REF: ${{ inputs.DOCS_INDEX_REF }}
+      run: |
           echo "Running workflow from https://github.com/ucsb-cs156/workflows/01-gh-pages-pr-table.yml"
           echo "Running in repo: ${{github.repository}}"
 
-          # Determine location of docs-index directory
-          if [ -d frontend/docs-index ]; then
-            DOCS_INDEX_DIR=frontend/docs-index
-            echo "Found docs-index directory at frontend/docs-index"
-          elif [ -d docs-index ]; then
-            DOCS_INDEX_DIR=docs-index 
-            echo "Found docs-index directory at docs-index"
-          else
-            echo "Error: docs-index directory not found." >&2
+          DOCS_INDEX_DIR=.ucsb-cs156-workflows/docs-index
+          if [ ! -f "${DOCS_INDEX_DIR}/index.md" ]; then
+            echo "::error::The index page was not found in the docs-index folder of ucsb-cs156/workflows at '${DOCS_INDEX_REF}'."
             exit 1
           fi
-          CONFIG_YML=${DOCS_INDEX_DIR}/_config.yml
           OWNER_PLUS_REPOSITORY=${{github.repository}}
           OWNER=${{ github.repository_owner }}
           REPOSITORY=${OWNER_PLUS_REPOSITORY/$OWNER\//}
@@ -67,14 +101,14 @@ jobs:
                 frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/"))),
                 frontendSrc: (($paths | length) >= 100 or any($paths[]; startswith("frontend/src/")))
               } ]')
+          mkdir -p site
+          cp -r "${DOCS_INDEX_DIR}"/* site
           {
             echo "repo: ${OWNER_PLUS_REPOSITORY}"
             echo "owner: ${OWNER}"
             echo "repo_name: ${REPOSITORY}"
             echo "pull_requests: ${PULL_REQUESTS}"
-          } >> "${CONFIG_YML}"
-          mkdir -p site
-          cp -r ${DOCS_INDEX_DIR}/* site
+          } >> site/_config.yml
 
     - name: Deploy 🚀
       if: always() # always upload artifacts, even if tests fail

@@ -1,0 +1,128 @@
+name: "125-test-docs-index-page: the gh-pages index page renders, and its cells say the right thing"
+
+# Test for the docs-index folder of this repository: the index page of every
+# project repo's GitHub Pages site (see workflows 01 and 04, and
+# ucsb-cs156/workflows#62).
+#
+# One copy of the page serves every repo, so a mistake in it shows up on all of
+# their sites the next time workflow 01 runs there.  This test builds a small
+# site the way workflow 01 does, renders it with the same Jekyll build that
+# GitHub Pages uses, and checks the tables of the rendered page.
+#
+# The site has three made-up pull requests:
+#
+#   PR 101  touches backend and frontend; all eight reports are published
+#   PR 102  touches the backend only; its three backend reports are published
+#   PR 103  touches backend and frontend; nothing is published yet
+#
+# When you change what a cell shows, change the checks at the end to match.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'docs-index/**'
+      - '.github/workflows/125-test-docs-index-page.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Render the page and check its tables
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build a small site the way workflow 01 does
+        run: |
+          mkdir -p site
+          cp -r docs-index/* site
+          # what workflows 01 and 04 add to _config.yml
+          cat >> site/_config.yml <<'EOF'
+          repo: ucsb-cs156/proj-example
+          owner: ucsb-cs156
+          repo_name: proj-example
+          pull_requests: [{"url":"https://github.com/ucsb-cs156/proj-example/pull/101","author":{"login":"alice"},"number":101,"title":"Everything","headRefName":"everything","backend":true,"frontend":true,"frontendSrc":true},{"url":"https://github.com/ucsb-cs156/proj-example/pull/102","author":{"login":"bob"},"number":102,"title":"Backend only","headRefName":"backend-only","backend":true,"frontend":false,"frontendSrc":false},{"url":"https://github.com/ucsb-cs156/proj-example/pull/103","author":{"login":"carol"},"number":103,"title":"Nothing published yet","headRefName":"not-yet","backend":true,"frontend":true,"frontendSrc":true}]
+          EOF
+          # the reports that are on the branch
+          for page in \
+              javadoc/index.html chromatic/index.html chromatic/build.html jacoco/index.html \
+              pitest/index.html coverage/index.html stryker/mutation.html storybook-coverage/index.html; do
+            for prefix in "" prs/101/; do
+              mkdir -p "site/${prefix}$(dirname "${page}")"
+              echo "report" > "site/${prefix}${page}"
+            done
+          done
+          for page in javadoc/index.html jacoco/index.html pitest/index.html; do
+            mkdir -p "site/prs/102/$(dirname "${page}")"
+            echo "report" > "site/prs/102/${page}"
+          done
+          tail -n 5 site/_config.yml
+
+      - name: Render it the way GitHub Pages does
+        uses: actions/jekyll-build-pages@v1
+        with:
+          source: site
+          destination: rendered
+
+      - name: Check the rendered page
+        run: |
+          page=rendered/index.html
+          test -f "${page}" || { echo "::error::Jekyll made no index.html"; exit 1; }
+          failures=0
+          bad() {
+            echo "::error::$1"
+            failures=$((failures + 1))
+          }
+          # has <text>: the page contains this text
+          has() {
+            if grep -qF -- "$1" "${page}"; then echo "ok  has   $1"; else bad "The page should contain: $1"; fi
+          }
+          # count <n> <text>: exactly n lines of the page contain this text
+          count() {
+            found=$(grep -cF -- "$2" "${page}" || true)
+            if [ "${found}" -eq "$1" ]; then echo "ok  ${found} x  $2"; else bad "Expected $1 lines with '$2', found ${found}"; fi
+          }
+
+          # the layout and the settings that workflow 01 adds
+          has '<title>proj-example</title>'
+          has '<h1>Documentation for proj-example</h1>'
+          has 'https://github.com/ucsb-cs156/proj-example/actions'
+          # no Liquid tag was left unprocessed
+          count 0 '{%'
+          count 0 '{{'
+
+          # one row per pull request in each of the two tables
+          for pr in 101 102 103; do
+            count 2 "<a href=\"https://github.com/ucsb-cs156/proj-example/pull/${pr}\">PR ${pr}</a>"
+          done
+
+          # PR 101: a link to each of its eight reports
+          for href in javadoc chromatic chromatic/build.html jacoco pitest coverage stryker/mutation.html storybook-coverage; do
+            has "<a href=\"prs/101/${href}\">"
+          done
+
+          # PR 102: links to its three backend reports, and "unchanged" in the
+          # five frontend cells, each a link to the report for main
+          for href in javadoc jacoco pitest; do
+            has "<a href=\"prs/102/${href}\">"
+          done
+          count 5 '>unchanged</a>'
+          count 3 'This PR does not change the frontend, so there is no report for it.'
+          count 2 'This PR does not change the frontend source code (frontend/src), so there is no report for it.'
+          for href in chromatic chromatic/build.html coverage stryker/mutation.html storybook-coverage; do
+            has "<td><a href=\"${href}\" title=\"This PR does not change"
+          done
+          count 0 'href="prs/102/coverage"'
+
+          # PR 103: "N/A" in all eight cells, and no link to a report
+          count 8 '>N/A</abbr>'
+          count 0 'href="prs/103/'
+
+          if [ "${failures}" -gt 0 ]; then
+            echo "::error::${failures} check(s) failed; the rendered page follows."
+            cat "${page}"
+            exit 1
+          fi
+          echo "The page rendered and every check passed."

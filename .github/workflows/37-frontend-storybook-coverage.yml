@@ -32,8 +32,8 @@ name: "37-frontend-storybook-coverage: Report components without stories"
 # (Actions tab -> this run -> Summary).  An HTML version is also published
 # to the repo's GitHub Pages site, at storybook-coverage/ for pushes to main
 # and prs/<PR number>/storybook-coverage/ for pull requests, alongside the
-# javadoc, coverage, etc. reports (see workflows 02/04 and
-# frontend/docs-index/index.md in each project repo).
+# javadoc, coverage, etc. reports (see workflows 02/04, and
+# docs-index/index.md in this repository for the page that links to them).
 #
 # By default this workflow only *reports*; it never fails the build.  Once
 # every component has a story, pass FAIL_ON_MISSING_STORIES: true from the

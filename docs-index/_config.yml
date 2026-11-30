@@ -1,0 +1,8 @@
+# Settings for the index page of a project repository's GitHub Pages site.
+#
+# Workflows 01 and 04 copy this folder to the gh-pages branch of the repository
+# that calls them, and add these settings below the last line of this file:
+#
+#   repo, owner, repo_name   the repository, e.g. ucsb-cs156/proj-dining
+#   pull_requests            its open pull requests, and what each one touches
+title: Documentation

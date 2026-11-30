@@ -3,6 +3,15 @@ Reusable workflows for ucsb-cs156 projects
 
 Each workflow starts with a comment showing an example invocation.
 
+* `01-gh-pages-pr-table.yml` and the `docs-index/` folder: the index page of a repo's GitHub
+  Pages site, with the tables of reports for main and for each open pull request. The page is the
+  `docs-index/` folder of this repository, one copy for every project repo: workflow `01` (and
+  part 2 of the rebuild, `04`) copies it to the caller's `gh-pages` branch and adds the repo's name
+  and its open pull requests to `_config.yml`. So a change to the page is one pull request here,
+  and it reaches each site the next time workflow `01` runs there; a `frontend/docs-index` folder
+  in a project repo is no longer read. `125-test-docs-index-page.yml` renders the page the way
+  GitHub Pages does and checks its tables. To try a changed page on one site before merging, call
+  `01` from a branch of that repo with `DOCS_INDEX_REF` set to the branch of this repo.
 * `02-gh-pages-rebuild.yml` and `04-gh-pages-rebuild-part-2.yml`: rebuild a repo's whole GitHub
   Pages site, started by hand. Part 1 (`02`) builds every report for main and for each open pull
   request and uploads each one as an artifact; it does not write to `gh-pages`. Part 2 (`04`),
