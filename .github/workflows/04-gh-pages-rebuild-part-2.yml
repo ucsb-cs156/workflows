@@ -102,8 +102,8 @@ jobs:
         OWNER=${{ github.repository_owner }}
         REPOSITORY=${OWNER_PLUS_REPOSITORY/$OWNER\//}
         # For each open PR, also record whether it touches the backend or the
-        # frontend, so that the index page can show "unchanged" where a report was
-        # never produced (ucsb-cs156/workflows#54).  The rules mirror the paths:
+        # frontend, so that the index page can show a hyphen where a report was
+        # never produced (ucsb-cs156/workflows#54, #69).  The rules mirror the paths:
         # filters of the workflows that produce the reports; frontendSrc is for the
         # reports that need a change under frontend/src (stryker, storybook coverage),
         # which e.g. a dependency update does not have.  gh returns at most
