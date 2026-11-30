@@ -187,12 +187,28 @@ jobs:
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
           forceRebuild: true
-    - name: Echo output
+
+    # Chromatic makes no new build when it has already built this commit, or
+    # when TurboSnap finds no story affected, and then reports no URLs.  A
+    # redirect to "undefined" would replace a working page on the site, so in
+    # that case nothing is uploaded and part 2 leaves the page as it is.
+    - name: Check whether Chromatic made a build
+      id: built
+      env:
+        STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
+        BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
       run: |
-          echo "Chromatic URL: ${{ steps.run_chromatic.outputs.url }}"
-          echo "Chromatic build ID: ${{ steps.run_chromatic.outputs.storybookUrl }}"
+        echo "Chromatic build URL: ${BUILD_URL}"
+        echo "Storybook URL: ${STORYBOOK_URL}"
+        if [ -z "${STORYBOOK_URL}" ] || [ "${STORYBOOK_URL}" = "undefined" ]; then
+          echo "::notice::Chromatic made no new build for this commit, so no redirect page is uploaded and the one already on the site is left as it is."
+          echo "built=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "built=true" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Build redirect file
+      if: ${{ steps.built.outputs.built == 'true' }}
       working-directory: frontend
       run: | # Create a redirect file to redirect to the storybook online
           mkdir -p chromatic_static
@@ -200,6 +216,7 @@ jobs:
           echo "<meta http-equiv=refresh content=0;url=${{steps.run_chromatic.outputs.url}}>" > chromatic_static/build.html
 
     - name: Upload to artifacts
+      if: ${{ steps.built.outputs.built == 'true' }}
       uses: actions/upload-artifact@v7
       with:
           name: b-chromatic
@@ -528,18 +545,35 @@ jobs:
           # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
-    - name: Echo output
+
+    # Chromatic makes no new build when it has already built this commit, or
+    # when TurboSnap finds no story affected, and then reports no URLs.  A
+    # redirect to "undefined" would replace a working page on the site, so in
+    # that case nothing is uploaded and part 2 leaves the page as it is.
+    - name: Check whether Chromatic made a build
+      id: built
+      env:
+        STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
+        BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
       run: |
-          echo "Chromatic URL: ${{ steps.run_chromatic.outputs.url }}"
-          echo "Chromatic build ID: ${{ steps.run_chromatic.outputs.storybookUrl }}"
+        echo "Chromatic build URL: ${BUILD_URL}"
+        echo "Storybook URL: ${STORYBOOK_URL}"
+        if [ -z "${STORYBOOK_URL}" ] || [ "${STORYBOOK_URL}" = "undefined" ]; then
+          echo "::notice::Chromatic made no new build for this commit, so no redirect page is uploaded and the one already on the site is left as it is."
+          echo "built=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "built=true" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Build redirect files
+      if: ${{ steps.built.outputs.built == 'true' }}
       run: | # Create redirect files to redirect to the storybook online
           mkdir -p ${{ env.destination }}
           echo "<meta http-equiv=refresh content=0;url=${{steps.run_chromatic.outputs.storybookUrl}}>" > ${{ env.destination }}/index.html
           echo "<meta http-equiv=refresh content=0;url=${{steps.run_chromatic.outputs.url}}>" > ${{ env.destination }}/build.html
 
     - name: Upload Chromatic to artifacts
+      if: ${{ steps.built.outputs.built == 'true' }}
       uses: actions/upload-artifact@v7
       with:
           name: prs-${{ matrix.value.number }}-b-chromatic
