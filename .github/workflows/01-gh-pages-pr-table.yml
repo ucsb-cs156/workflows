@@ -9,6 +9,12 @@
 # page is one pull request here.  A frontend/docs-index folder in the calling
 # repo is no longer read.  See ucsb-cs156/workflows#62.
 #
+# After publishing the page, the workflow looks at the prs/<number>/ folders
+# on the gh-pages branch, where the reports of each pull request are, and
+# removes those whose pull request has been closed for a while.  Until now
+# nothing removed them.  See PRUNE_CLOSED_PRS below, python/gh_pages_prune.py
+# and ucsb-cs156/workflows#63.
+#
 # Example invocation:
 #
 # name: "01-gh-pages-pr-table: Rebuild table of PRs"
@@ -41,6 +47,21 @@ on:
         required: false
         type: string
         default: main
+      PRUNE_CLOSED_PRS:
+        description: "What to do with the prs/<number> folders of closed pull requests on gh-pages. off: nothing. dry-run: list in the job summary what would be removed. on: remove them."
+        required: false
+        type: string
+        default: dry-run
+      PRUNE_GRACE_DAYS:
+        description: Keep the folder of a closed pull request for this many days after it was closed or merged.
+        required: false
+        type: number
+        default: 7
+      PRUNE_MAX:
+        description: Remove at most this many folders in one run; the rest follow in later runs.
+        required: false
+        type: number
+        default: 50
 
 
 permissions:
@@ -60,14 +81,16 @@ jobs:
       with:
         fetch-depth: 1
 
-    # Keep this step identical in workflows 01 and 04.
-    - name: Get the index page from ucsb-cs156/workflows
+    # Workflow 04 has the same step, without the python folder.
+    - name: Get the index page and the scripts from ucsb-cs156/workflows
       uses: actions/checkout@v7
       with:
         repository: ucsb-cs156/workflows
         ref: ${{ inputs.DOCS_INDEX_REF }}
         path: .ucsb-cs156-workflows
-        sparse-checkout: docs-index
+        sparse-checkout: |
+          docs-index
+          python
 
     - name: Compose the index page (docs-index, with the open PRs in _config.yml)
       env:
@@ -123,3 +146,23 @@ jobs:
           clean: false # Automatically remove deleted files from the deploy branch
           force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
           attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
+
+    # The script changes the branch through git plumbing in a repository of its
+    # own, in one commit, and never forces a push: if another publisher was
+    # faster, it starts over from the new tip, as the deploy steps do.
+    - name: Remove the report folders of closed pull requests
+      if: ${{ inputs.PRUNE_CLOSED_PRS != 'off' }}
+      continue-on-error: true # a problem here must not fail the publishing of the index page
+      env:
+        GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        MODE: ${{ inputs.PRUNE_CLOSED_PRS }}
+        GRACE_DAYS: ${{ inputs.PRUNE_GRACE_DAYS }}
+        MAX: ${{ inputs.PRUNE_MAX }}
+      run: |
+        case "${MODE}" in
+          on) dry_run=() ;;
+          dry-run) dry_run=(--dry-run) ;;
+          *) echo "::error::PRUNE_CLOSED_PRS must be off, dry-run or on, not '${MODE}'."; exit 1 ;;
+        esac
+        python3 .ucsb-cs156-workflows/python/gh_pages_prune.py --repo "${GITHUB_REPOSITORY}" \
+          --grace-days "${GRACE_DAYS}" --max "${MAX}" "${dry_run[@]}"

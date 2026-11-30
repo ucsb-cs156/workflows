@@ -12,6 +12,12 @@ Each workflow starts with a comment showing an example invocation.
   in a project repo is no longer read. `125-test-docs-index-page.yml` renders the page the way
   GitHub Pages does and checks its tables. To try a changed page on one site before merging, call
   `01` from a branch of that repo with `DOCS_INDEX_REF` set to the branch of this repo.
+  After publishing the page, `01` also looks at the `prs/<number>/` folders on `gh-pages`, where the
+  reports of each pull request are, and removes those whose pull request has been closed for at
+  least `PRUNE_GRACE_DAYS` days (default 7), at most `PRUNE_MAX` (default 50) per run, in one
+  commit. `PRUNE_CLOSED_PRS` selects `off`, `dry-run` (the default: only list in the job summary
+  what would be removed) or `on`. The work is done by `python/gh_pages_prune.py` (tests in
+  `python/test_gh_pages_prune.py`, and `126-test-gh-pages-prune.yml` against scratch branches).
 * `02-gh-pages-rebuild.yml` and `04-gh-pages-rebuild-part-2.yml`: rebuild a repo's whole GitHub
   Pages site, started by hand. Part 1 (`02`) builds every report for main and for each open pull
   request and uploads each one as an artifact; it does not write to `gh-pages`. Part 2 (`04`),
