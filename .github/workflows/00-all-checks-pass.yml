@@ -5,13 +5,19 @@ name: 00 - All Checks Pass
 # The workflow will wait for all other checks to finish before proceeding.
 # If any of the required checks fail, the workflow will exit with an error.
 
-
 on:
   workflow_call:
+    inputs:
+      verbose:
+        description: 'Enable verbose output'
+        required: false
+        type: boolean
+        default: false
     secrets:
       GH_TOKEN:
         required: true
-     
+        
+    
 jobs:
   enforce:
     runs-on: ubuntu-latest
@@ -21,36 +27,62 @@ jobs:
       - name: Wait for all other checks to finish
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          VERBOSE: ${{ inputs.verbose }}
         run: |
+          log() { [ "$VERBOSE" = "true" ] && echo "$@" || true; }
           pr_number=$(jq --raw-output .pull_request.number "$GITHUB_EVENT_PATH")
           repo="${{ github.repository }}"
-          echo "Waiting for checks on PR #$pr_number in $repo"
+          log "Waiting for checks on PR #$pr_number in $repo"
 
           # Poll GitHub API until all checks are completed
           while true; do
             raw_data1=$(gh api "repos/$repo/pulls/$pr_number")
-            # echo "raw_data=$raw_data1"
-            head_sha=$(echo $raw_data1 | jq -r '.head.sha' --)
-            # echo "head_sha=$head_sha"
+            log "raw_data=$raw_data1"
+            head_sha=$(echo "$raw_data1" | jq -r '.head.sha' --)
+            log "head_sha=$head_sha"
             statuses=$(gh api "repos/$repo/commits/$head_sha/check-runs" --jq '.check_runs' )
-            # echo "statuses=$statuses"
+            log "statuses=$statuses"
             statuses_summarized=$(echo "$statuses" | jq '[.[] | select(.name != "enforce" and .name != "enforce / enforce")] | map({name: .name, status: .status, conclusion: .conclusion})')
-            echo "statuses_summarized=$statuses_summarized"
+            log "statuses_summarized=$statuses_summarized"
             state=$(echo "$statuses_summarized" | jq 'all(.[]; (.status == "completed" or .status == "neutral"))')
-            echo "state=$state"
+            log "state=$state"
             if [[ "$state" == "true" ]]; then
               break
             fi
-            echo "Waiting for other checks to complete..."
+            log "Waiting for other checks to complete..."
             sleep 60
           done
 
-          # Check if any of the other checks failed
-          failed=$(echo "$statuses" | jq '[.[] | select(.name != "enforce" and .name != "enforce / enforce" and .conclusion != "success")] | length')
+          # Check if any of the other checks failed.
+          #
+          # Exemptions (checks that are not treated as failures):
+          #   - "deploy" with conclusion "skipped": the review-app deploy job is
+          #     skipped when review apps are not enabled for the repo.
+          #   - "Publish Docker Image" with conclusion "cancelled": workflow 46
+          #     (46-tag-docker-image) uses cancel-in-progress concurrency, so a
+          #     run can be cancelled by another run for the same ref/SHA.  Any
+          #     real problem that would make the docker build fail also fails
+          #     other checks (e.g. the smoke test), so a cancellation here is
+          #     not a reason to block the PR.
+          failed_checks=$(echo "$statuses" | jq '
+            [ .[]
+              | select(.name != "enforce" and .name != "enforce / enforce")
+              | select(.conclusion != "success")
+              | select((.name == "deploy" and .conclusion == "skipped") | not)
+              | select((.name == "Publish Docker Image" and .conclusion == "cancelled") | not)
+              | {name: .name, status: .status, conclusion: .conclusion}
+            ]')
+          failed=$(echo "$failed_checks" | jq 'length')
           if [ "$failed" -gt 0 ]; then
-            echo "Some required checks failed."
+            echo "Some required checks failed:"
+            echo "$failed_checks"            
+            echo "### Some required checks failed:" >> "$GITHUB_STEP_SUMMARY"
+            echo "$failed_checks" >> "$GITHUB_STEP_SUMMARY"            
             exit 1
           fi
 
           echo "All required checks passed."
+          echo "All required checks passed." >> "$GITHUB_STEP_SUMMARY"          
+
+          
 

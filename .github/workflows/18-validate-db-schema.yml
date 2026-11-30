@@ -1,5 +1,13 @@
 # This workflow will build a Java project with Maven
 # For more information see: https://help.github.com/actions/language-and-framework-guides/building-and-testing-java-with-maven
+# Example invocation with a custom timeout:
+# jobs:
+#   validate-db-schema:
+#     uses: ucsb-cs156/workflows/.github/workflows/18-validate-db-schema.yml@main
+#     secrets:
+#       GH_TOKEN: ${{ secrets.GH_TOKEN }}
+#     with:
+#       TIMEOUT: 10
 
 name: "18-validate-db-schema: Ensure Migration File Matches Entity Files"
 
@@ -17,6 +25,10 @@ on:
         required: false
         type: string
         default: ''
+      TIMEOUT:
+        required: false
+        type: number
+        default: 10
 
 permissions:
   contents: write
@@ -24,12 +36,12 @@ permissions:
 jobs:
   run-schema-validation:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: ${{ inputs.TIMEOUT }}
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Set up Java (version from .java-version file)
-      uses: actions/setup-java@v4
+      uses: actions/setup-java@v6
       with:
          distribution: ${{ inputs.JAVA_DISTRIBUTION }} 
          java-version-file: ./.java-version
@@ -45,14 +57,17 @@ jobs:
         ELAPSED=0
         TIMEOUT=150
         while [ "$ELAPSED" -lt "$TIMEOUT" ]; do
+          CURL_EXIT_CODE="$(curl -sf "http://localhost:8080"; echo "$?")"
           if curl -sf "http://localhost:8080"; then
             echo "server successfully reached. DB is valid."
             kill "$SERVER_PROCESS_ID"
             exit 0
+          elif ! kill -0 $SERVER_PROCESS_ID &> /dev/null; then
+            break;
           fi
           sleep 30
           ELAPSED=$((ELAPSED + 30))
         done
-        echo "Your database migrations do not match your entity files. Please inspect any changes made to your migration files or entities."
-        echo "The problematic changes should be listed by Spring Boot above."
+        echo "::error::Your database migrations do not match your entity files. Please inspect any changes made to your migration files or entities."
+        echo "::error::The problematic changes should be listed by Spring Boot above."
         exit 1

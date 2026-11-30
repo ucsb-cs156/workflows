@@ -19,9 +19,9 @@ jobs:
       JAVA_DISTRIBUTION: ${{ vars.JAVA_DISTRIBUTION || 'temurin' }} 
     steps:
     - name: Checkout local code to establish repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
     - name: Set up Java (version from .java-version file)
-      uses: actions/setup-java@v4
+      uses: actions/setup-java@v6
       with:
          distribution: ${{ env.JAVA_DISTRIBUTION }} 
          java-version-file: ./.java-version
@@ -32,13 +32,15 @@ jobs:
 
     - name: Deploy 🚀    
       if: always() # always upload artifacts, even if tests fail
-      uses: Wandalen/wretry.action@master
+      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
       with:
         action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 3
-        attempt_delay: 5000
-        with: |        
+        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
+        attempt_delay: 5000 # ms between attempts
+        with: |
           branch: gh-pages # The branch the action should deploy to.
           folder: target/reports/apidocs # The folder where mvn -ntp javadoc:javadoc outputs the javadoc files
           clean: true # Automatically remove deleted files from the deploy branch
           target-folder: javadoc # The folder that we serve our javadoc files from 
+          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
+          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts

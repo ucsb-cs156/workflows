@@ -1,6 +1,12 @@
 # This workflow uses PMD GitHub Action for static code analysis with PR annotations
 # PMD violations will appear as annotations but won't fail the workflow
 # Only fatal errors (compilation failures, action errors) will fail the workflow
+# Example invocation with a custom timeout:
+# jobs:
+#   backend-pmd:
+#     uses: ucsb-cs156/workflows/.github/workflows/17-backend-PMD-checks.yml@main
+#     with:
+#       TIMEOUT: 10
 
 name: "17-backend-PMD-checks: Java Code Analysis with PMD"
 
@@ -14,6 +20,10 @@ on:
         required: false
         type: string
         default: 'temurin'
+      TIMEOUT:
+        required: false
+        type: number
+        default: 10
 
 permissions:
   contents: read
@@ -23,15 +33,15 @@ permissions:
 jobs:
   pmd-analysis:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: ${{ inputs.TIMEOUT }}
     
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         fetch-depth: 0  # Fetch full history for accurate file change detection
     
     - name: Set up Java (version from .java-version file)
-      uses: actions/setup-java@v4
+      uses: actions/setup-java@v6
       with:
          distribution: ${{ inputs.JAVA_DISTRIBUTION }}
          java-version-file: ./.java-version
@@ -42,10 +52,10 @@ jobs:
       id: check-java
       run: |
         if [ -d "src/main/java" ] && [ -n "$(find src/main/java -name '*.java' -type f)" ]; then
-          echo "java-files-exist=true" >> $GITHUB_OUTPUT
+          echo "java-files-exist=true" >> "$GITHUB_OUTPUT"
           echo "Java source files found in src/main/java"
         else
-          echo "java-files-exist=false" >> $GITHUB_OUTPUT
+          echo "java-files-exist=false" >> "$GITHUB_OUTPUT"
           echo "No Java source files found in src/main/java"
         fi
   
@@ -67,7 +77,7 @@ jobs:
       
     - name: Upload SARIF file for Code Scanning
       if: steps.check-java.outputs.java-files-exist == 'true' && hashFiles('pmd-report.sarif') != ''
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: pmd-report.sarif
 

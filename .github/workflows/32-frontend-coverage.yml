@@ -1,3 +1,12 @@
+# Example invocation with a custom timeout:
+# jobs:
+#   frontend-coverage:
+#     uses: ucsb-cs156/workflows/.github/workflows/32-frontend-coverage.yml@main
+#     secrets:
+#       GH_TOKEN: ${{ secrets.GH_TOKEN }}
+#     with:
+#       TIMEOUT: 10
+
 name: "32-frontend-coverage: Frontend Coverage (vite/vitest)"
 
 on:
@@ -5,17 +14,27 @@ on:
     secrets:
       GH_TOKEN:
         required: true
+    inputs:
+      enable_typescript:
+        description: "Run `npx tsc -b` in frontend/ right after `npm ci`, so a type error fails fast before the slower work below. Opt in from repos whose frontend is TypeScript; off by default."
+        required: false
+        type: boolean
+        default: false
+      TIMEOUT:
+        required: false
+        type: number
+        default: 10
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: ${{ inputs.TIMEOUT }}
 
     steps:
       - uses: szenius/set-timezone@v2.0
         with:
           timezoneLinux: "America/Los_Angeles"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: 
           fetch-depth: 2
 
@@ -32,7 +51,7 @@ jobs:
           echo "pr_number=${pr_number}" >> "$GITHUB_ENV"
                 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: 'frontend/package.json'
           cache: 'npm'
@@ -40,11 +59,15 @@ jobs:
 
       - run: npm ci
         working-directory: ./frontend
+      - name: Type check (fail fast; opt-in via enable_typescript)
+        if: ${{ inputs.enable_typescript }}
+        run: npx tsc -b
+        working-directory: ./frontend
       - run: npm test
         working-directory: ./frontend
       - name: Upload coverage report to Artifacts
         if: always() # always upload artifacts, even if tests fail
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vitest-coverage
           path: frontend/coverage/*
@@ -64,16 +87,15 @@ jobs:
         if: always() # always upload artifacts, even if tests fail
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
-        uses: Wandalen/wretry.action@master
+        uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
         with:
           action: JamesIves/github-pages-deploy-action@v4
-          attempt_limit: 3
-          attempt_delay: 5000
+          attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
+          attempt_delay: 5000 # ms between attempts
           with: |
             branch: gh-pages # The branch the action should deploy to.
             folder: frontend/coverage # The folder where the javadoc files are located
             clean: true # Automatically remove deleted files from the deploy branch
             target-folder: ${{env.prefix}}coverage # The folder that we serve our javadoc files from
-
-
-  
+            force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
+            attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts

@@ -6,6 +6,8 @@ on:
         required: true
       CHROMATIC_PROJECT_TOKEN:
         required: true
+      TEST_PROPERTIES:
+        required: false
     inputs:
       JAVA_DISTRIBUTION:
         required: false
@@ -56,7 +58,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: Checkout local code to establish repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         fetch-depth: 1
 
@@ -82,27 +84,47 @@ jobs:
           OWNER_PLUS_REPOSITORY=${{github.repository}}
           OWNER=${{ github.repository_owner }}
           REPOSITORY=${OWNER_PLUS_REPOSITORY/$OWNER\//}
-          echo "repo: ${OWNER_PLUS_REPOSITORY}" >> ${CONFIG_YML}
-          echo "owner: ${OWNER}" >> ${CONFIG_YML}
-          echo "repo_name: ${REPOSITORY}" >> ${CONFIG_YML}    
-          echo "pull_requests: $(gh pr list -s open --json url,author,number,title,headRefName)" >> ${CONFIG_YML}
+          # For each open PR, also record whether it touches the backend or the
+          # frontend, so that the index page can show "unchanged" where a report was
+          # never produced (ucsb-cs156/workflows#54).  The rules mirror the paths:
+          # filters of the workflows that produce the reports; frontendSrc is for the
+          # reports that need a change under frontend/src (stryker, storybook coverage),
+          # which e.g. a dependency update does not have.  gh returns at most
+          # 100 files per PR; at that limit we assume that everything is touched.
+          # Keep this filter identical in workflows 01, 02 and 04.
+          # shellcheck disable=SC2016  # $paths below is a jq variable, not a shell one
+          PULL_REQUESTS=$(gh pr list -s open --json url,author,number,title,headRefName,files --jq '
+            [ .[] | (.files | map(.path)) as $paths | {
+                url, author, number, title, headRefName,
+                backend:  (($paths | length) >= 100 or any($paths[]; startswith("src/") or . == "pom.xml" or . == "lombok.config")),
+                frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/"))),
+                frontendSrc: (($paths | length) >= 100 or any($paths[]; startswith("frontend/src/")))
+              } ]')
+          {
+            echo "repo: ${OWNER_PLUS_REPOSITORY}"
+            echo "owner: ${OWNER}"
+            echo "repo_name: ${REPOSITORY}"
+            echo "pull_requests: ${PULL_REQUESTS}"
+          } >> "${CONFIG_YML}"
           mkdir -p site
           cp -r ${DOCS_INDEX_DIR}/* site
 
     - name: Deploy 🚀
       if: always() # always upload artifacts, even if tests fail
-      uses: Wandalen/wretry.action@master
+      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
       env:
         RESET: ${{ inputs.RESET_GH_PAGES }}
       with:
         action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 3
-        attempt_delay: 5000
+        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
+        attempt_delay: 5000 # ms between attempts
         with: |
           folder: site # The folder the action should deploy.
           branch: gh-pages
           clean: ${{ inputs.RESET_GH_PAGES}}  # The ONLY place that we clean things up
-    
+          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
+          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
+
   initialize:
     name: Build Basic Site
     runs-on: ubuntu-latest
@@ -112,19 +134,19 @@ jobs:
 
     steps:
     - name: Checkout local code to establish repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
     - name: Get Pull Requests from Github api
       id: get-prs
       run: |
          gh pr list -s open --json url,author,number,title,headRefName 
          gh pr list -s open --json url,author,number,title,headRefName > prs.json
          cat prs.json
-         pull_requests=`cat prs.json`
+         pull_requests=$(cat prs.json)
          echo "pull_requests=${pull_requests}"
          echo "pull_requests=${pull_requests}" >> "$GITHUB_OUTPUT"
     - name: Setup Node.js
       if: ${{ inputs.FRONTEND }}
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version-file: 'frontend/package.json'
         cache: 'npm'
@@ -139,9 +161,9 @@ jobs:
       destination: target/reports/apidocs   
     steps:
     - name: Checkout local code to establish repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
     - name: Set up Java (version from .java-version file)
-      uses: actions/setup-java@v4
+      uses: actions/setup-java@v6
       with:
          distribution: ${{ env.JAVA_DISTRIBUTION }} 
          java-version-file: ./.java-version
@@ -152,7 +174,7 @@ jobs:
       run: mvn -ntp -B -DskipTests javadoc:javadoc
 
     - name: Upload to artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
           name: a-javadoc
           path: ${{ env.destination }}
@@ -169,13 +191,13 @@ jobs:
 
     steps:
     - name: Checkout local code to establish repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         fetch-depth: 0   # Chromatic needs the full git history
         token: ${{ github.token }}
 
     - name: Setup Node.js
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version-file: 'frontend/package.json'
         cache: 'npm'
@@ -205,7 +227,7 @@ jobs:
           echo "<meta http-equiv=refresh content=0;url=${{steps.run_chromatic.outputs.url}}>" > chromatic_static/build.html
 
     - name: Upload to artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
           name: b-chromatic
           path: ${{ env.destination }}
@@ -221,9 +243,9 @@ jobs:
       destination: target/site/jacoco  
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Set up Java (version from .java-version file)
-      uses: actions/setup-java@v4
+      uses: actions/setup-java@v6
       with:
          distribution: ${{ env.JAVA_DISTRIBUTION }} 
          java-version-file: ./.java-version
@@ -237,7 +259,7 @@ jobs:
       run: mvn -ntp -B test jacoco:report verify
 
     - name: Upload to artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
           name: c-jacoco
           path: ${{ env.destination }}
@@ -255,9 +277,9 @@ jobs:
       history_destination: target/pit-history
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Set up Java (version from .java-version file)
-      uses: actions/setup-java@v4
+      uses: actions/setup-java@v6
       with:
          distribution: ${{ env.JAVA_DISTRIBUTION }} 
          java-version-file: ./.java-version
@@ -270,7 +292,7 @@ jobs:
 
     - name: Download artifact
       id: download-artifact
-      uses: dawidd6/action-download-artifact@v6
+      uses: dawidd6/action-download-artifact@v28
       with:
         workflow: 02-gh-pages-rebuild.yml
         github_token: ${{secrets.GITHUB_TOKEN}}
@@ -296,7 +318,7 @@ jobs:
 
     - name: Upload Pitest History to Artifacts
       if: always() # always upload artifacts, even if tests fail
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: d-pitest-main-history.bin
         path: ${{ env.history_destination}}/history.bin
@@ -304,7 +326,7 @@ jobs:
 
 
     - name: Upload to artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
           name: d-pitest
           path: ${{ env.destination }}
@@ -323,11 +345,11 @@ jobs:
     - uses: szenius/set-timezone@v2.0
       with:
         timezoneLinux: "America/Los_Angeles"
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with: 
         fetch-depth: 2
     - name: Setup Node.js
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version-file: 'frontend/package.json'
         cache: 'npm'
@@ -339,7 +361,7 @@ jobs:
       working-directory: ./frontend
     - name: Upload jest coverage report to Artifacts
       if: always() # always upload artifacts, even if tests fail
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: e-coverage
         path: ${{ env.destination }}
@@ -356,11 +378,11 @@ jobs:
     - uses: szenius/set-timezone@v2.0
       with:
         timezoneLinux: "America/Los_Angeles"
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with: 
         fetch-depth: 2
     - name: Setup Node.js
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version-file: 'frontend/package.json'
         cache: 'npm'
@@ -374,7 +396,7 @@ jobs:
 
     - name: Download artifact
       id: download-artifact
-      uses: dawidd6/action-download-artifact@v6
+      uses: dawidd6/action-download-artifact@v28
       with:
         workflow: 02-gh-pages-rebuild.yml
         github_token: ${{secrets.GITHUB_TOKEN}}
@@ -391,7 +413,7 @@ jobs:
         npx stryker run --incremental --incrementalFile history/stryker-incremental-main.json
      
     - name: Upload stryker incremental file to Artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: f-stryker-incremental-main.json
         path: frontend/history
@@ -400,12 +422,47 @@ jobs:
 
     - name: Upload report to Artifacts
       if: always() # always upload artifacts, even if tests fail
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: f-stryker
         path: frontend/reports/mutation/mutation.html
         overwrite: true
 
+
+  build-storybook-coverage-main:
+    name: g - Storybook coverage (main)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [initialize]
+    if: ${{inputs.FRONTEND}}
+    env:
+      destination: frontend/storybook-coverage
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 1
+    - name: Checkout ucsb-cs156/workflows scripts
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: "3.x"
+    - name: Storybook coverage report (see workflow 37)
+      run: |
+        python3 .ucsb-cs156-workflows/python/storybook_coverage.py \
+          --html-out ${{ env.destination }}/index.html --label main
+    - name: Upload storybook coverage report to Artifacts
+      if: always() # always upload artifacts, even if tests fail
+      uses: actions/upload-artifact@v7
+      with:
+        name: g-storybook-coverage
+        path: ${{ env.destination }}
+        overwrite: true
 
   a-build-javadoc-for-each-pr:
     name: a - Javadoc (${{ matrix.value.number }}, ${{ matrix.value.headRefName }})
@@ -422,14 +479,14 @@ jobs:
 
     steps:
     - name: Checkout repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         ref: ${{ matrix.value.headRefName }}
         fetch-depth: 1
         token: ${{ github.token }}
 
     - name: Set up Java (version from .java-version file)
-      uses: actions/setup-java@v4
+      uses: actions/setup-java@v6
       with:
          distribution: ${{ env.JAVA_DISTRIBUTION }} 
          java-version-file: ./.java-version
@@ -441,7 +498,7 @@ jobs:
  
     - name: Upload javadoc to Artifacts
       if: always() # always upload artifacts, even if tests fail
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: prs-${{ matrix.value.number }}-a-javadoc
         path: ${{ env.destination }}
@@ -472,14 +529,14 @@ jobs:
         echo "matrix.value.headRefName:  ${{ matrix.value.headRefName }}"
 
     - name: Checkout repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         ref: ${{ matrix.value.headRefName }}
         fetch-depth: 0  # Chromatic needs the full git history
         token: ${{ github.token }}
 
     - name: Setup Node.js
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version-file: 'frontend/package.json'
         cache: 'npm'
@@ -508,7 +565,7 @@ jobs:
           echo "<meta http-equiv=refresh content=0;url=${{steps.run_chromatic.outputs.url}}>" > ${{ env.destination }}/build.html
 
     - name: Upload Chromatic to artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
           name: prs-${{ matrix.value.number }}-b-chromatic
           path: ${{ env.destination }}
@@ -528,14 +585,14 @@ jobs:
 
     steps:
     - name: Checkout repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         ref: ${{ matrix.value.headRefName }}
         fetch-depth: 1
         token: ${{ github.token }}
 
     - name: Set up Java (version from .java-version file)
-      uses: actions/setup-java@v4
+      uses: actions/setup-java@v6
       with:
          distribution: ${{ env.JAVA_DISTRIBUTION }} 
          java-version-file: ./.java-version
@@ -549,7 +606,7 @@ jobs:
       run: mvn -ntp -B test jacoco:report verify
  
     - name: Upload to artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
           name: prs-${{ matrix.value.number }}-c-jacoco
           path: target/site/jacoco
@@ -574,7 +631,7 @@ jobs:
 
     steps:
     - name: Checkout repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         ref: ${{ matrix.value.headRefName }}
         fetch-depth: 1
@@ -591,7 +648,7 @@ jobs:
           echo "branch_name=${BRANCH}"
           echo "branch_name=${BRANCH}" >> "$GITHUB_ENV"
     - name: Set up Java (version from .java-version file)
-      uses: actions/setup-java@v4
+      uses: actions/setup-java@v6
       with:
          distribution: ${{ env.JAVA_DISTRIBUTION }} 
          java-version-file: ./.java-version
@@ -600,7 +657,7 @@ jobs:
 
     - name: Download artifact
       id: download-artifact
-      uses: dawidd6/action-download-artifact@v6
+      uses: dawidd6/action-download-artifact@v28
       with:
         workflow: 02-gh-pages-rebuild.yml
         github_token: ${{secrets.GITHUB_TOKEN}}
@@ -626,7 +683,7 @@ jobs:
 
     - name: Upload Pitest History to Artifacts
       if: always() # always upload artifacts, even if tests fail
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: pitest-${{ matrix.value.number }}-history.bin
         path: ${{ env.history_destination}}/history.bin
@@ -634,7 +691,7 @@ jobs:
 
 
     - name: Upload to artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
           name: prs-${{ matrix.value.number }}-d-pitest
           path: ${{ env.destination }}
@@ -658,7 +715,7 @@ jobs:
 
     steps:
     - name: Checkout repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         ref: ${{ matrix.value.headRefName }}
         fetch-depth: 1
@@ -668,7 +725,7 @@ jobs:
          mkdir -p ${{ env.destination }}
       
     - name: Setup Node.js
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version-file: 'frontend/package.json'
         cache: 'npm'
@@ -682,7 +739,7 @@ jobs:
       working-directory: ./frontend
       
     - name: Upload to artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: prs-${{ matrix.value.number }}-e-coverage
         path: ${{ env.destination }}
@@ -711,7 +768,7 @@ jobs:
       with:
         timezoneLinux: "America/Los_Angeles"
     - name: Checkout repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         ref: ${{ matrix.value.headRefName }}
         fetch-depth: 2
@@ -721,7 +778,7 @@ jobs:
          mkdir -p ${{ env.destination }}
          mkdir -p ${{ env.history_destination}}
     - name: Setup Node.js
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version-file: 'frontend/package.json'
         cache: 'npm'
@@ -732,7 +789,7 @@ jobs:
 
     - name: Download artifact
       id: download-artifact
-      uses: dawidd6/action-download-artifact@v6
+      uses: dawidd6/action-download-artifact@v28
       with:
         workflow: 02-gh-pages-rebuild.yml
         github_token: ${{secrets.GITHUB_TOKEN}}
@@ -747,16 +804,60 @@ jobs:
       run: |
         npx stryker run --incremental --incrementalFile history/stryker-incremental-${{ matrix.value.number }}.json
     - name: Upload stryker incremental file to Artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: stryker-incremental-${{ matrix.value.number }}.json
         path: ${{ env.history_destination }}
         overwrite: true
 
     - name: Upload to artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: prs-${{ matrix.value.number }}-f-stryker
         path: ${{ env.destination }}/mutation.html
         overwrite: true
 
+  g-build-storybook-coverage-for-each-pr:
+    name: g - Storybook coverage (${{ matrix.value.number }}, ${{ matrix.value.headRefName }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: ${{ inputs.FRONTEND && needs.initialize.outputs.pull_requests != '[]' && needs.initialize.outputs.pull_requests != '' }}
+
+    needs: [initialize]
+
+    env:
+      destination: frontend/storybook-coverage
+
+    strategy:
+      matrix:
+        value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
+
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ matrix.value.headRefName }}
+        fetch-depth: 1
+        token: ${{ github.token }}
+    - name: Checkout ucsb-cs156/workflows scripts
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: "3.x"
+    - name: Storybook coverage report (see workflow 37)
+      run: |
+        python3 .ucsb-cs156-workflows/python/storybook_coverage.py \
+          --html-out ${{ env.destination }}/index.html --label "PR ${{ matrix.value.number }}"
+    - name: Upload storybook coverage report to Artifacts
+      if: always() # always upload artifacts, even if tests fail
+      uses: actions/upload-artifact@v7
+      with:
+        name: prs-${{ matrix.value.number }}-g-storybook-coverage
+        path: ${{ env.destination }}
+        overwrite: true

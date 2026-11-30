@@ -25,7 +25,7 @@ jobs:
 
     steps:
     - name: Checkout local code to establish repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         fetch-depth: 1
 
@@ -51,21 +51,41 @@ jobs:
           OWNER_PLUS_REPOSITORY=${{github.repository}}
           OWNER=${{ github.repository_owner }}
           REPOSITORY=${OWNER_PLUS_REPOSITORY/$OWNER\//}
-          echo "repo: ${OWNER_PLUS_REPOSITORY}" >> ${CONFIG_YML}
-          echo "owner: ${OWNER}" >> ${CONFIG_YML}
-          echo "repo_name: ${REPOSITORY}" >> ${CONFIG_YML}    
-          echo "pull_requests: $(gh pr list -s open --json url,author,number,title,headRefName)" >> ${CONFIG_YML}
+          # For each open PR, also record whether it touches the backend or the
+          # frontend, so that the index page can show "unchanged" where a report was
+          # never produced (ucsb-cs156/workflows#54).  The rules mirror the paths:
+          # filters of the workflows that produce the reports; frontendSrc is for the
+          # reports that need a change under frontend/src (stryker, storybook coverage),
+          # which e.g. a dependency update does not have.  gh returns at most
+          # 100 files per PR; at that limit we assume that everything is touched.
+          # Keep this filter identical in workflows 01, 02 and 04.
+          # shellcheck disable=SC2016  # $paths below is a jq variable, not a shell one
+          PULL_REQUESTS=$(gh pr list -s open --json url,author,number,title,headRefName,files --jq '
+            [ .[] | (.files | map(.path)) as $paths | {
+                url, author, number, title, headRefName,
+                backend:  (($paths | length) >= 100 or any($paths[]; startswith("src/") or . == "pom.xml" or . == "lombok.config")),
+                frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/"))),
+                frontendSrc: (($paths | length) >= 100 or any($paths[]; startswith("frontend/src/")))
+              } ]')
+          {
+            echo "repo: ${OWNER_PLUS_REPOSITORY}"
+            echo "owner: ${OWNER}"
+            echo "repo_name: ${REPOSITORY}"
+            echo "pull_requests: ${PULL_REQUESTS}"
+          } >> "${CONFIG_YML}"
           mkdir -p site
           cp -r ${DOCS_INDEX_DIR}/* site
 
     - name: Deploy 🚀
       if: always() # always upload artifacts, even if tests fail
-      uses: Wandalen/wretry.action@master
+      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
       with:
         action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 3
-        attempt_delay: 5000
+        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
+        attempt_delay: 5000 # ms between attempts
         with: |
           folder: site # The folder the action should deploy.
           branch: gh-pages
           clean: false # Automatically remove deleted files from the deploy branch
+          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
+          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts

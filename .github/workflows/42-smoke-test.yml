@@ -1,3 +1,11 @@
+# Example invocation with a custom timeout:
+# jobs:
+#   smoke-test:
+#     uses: ucsb-cs156/workflows/.github/workflows/42-smoke-test.yml@main
+#     with:
+#       compose-location: .devcontainer/docker-compose.yml
+#       TIMEOUT: 20
+
 name: 42-smoke-test.yml
 on:
   workflow_call:
@@ -9,6 +17,10 @@ on:
         required: false
         type: string
         default: "javadev"
+      TIMEOUT:
+        required: false
+        type: number
+        default: 20
 
 permissions:
       contents: read
@@ -16,15 +28,15 @@ permissions:
 
 jobs:
   smoke-test:
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.TIMEOUT }}
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Docker Compose
-        uses: docker/setup-compose-action@v1
+        uses: docker/setup-compose-action@v2
 
       - name: Start containers
         env:
@@ -32,7 +44,7 @@ jobs:
         run: docker compose -f "$COMPOSE_FILE" up -d --build
 
       - name: Run Healthcheck
-        uses: Wandalen/wretry.action@master
+        uses: ucsb-cs156/wretry.action@v3.8.1
         env:
           CONTAINER_NAME: ${{ inputs.container-name }}
         with:
