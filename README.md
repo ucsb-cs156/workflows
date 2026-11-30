@@ -10,8 +10,9 @@ Each workflow starts with a comment showing an example invocation.
   page, in one commit. A report that was not built is not published, and is listed in a warning
   and in the job summary; if nothing was built, part 2 fails and leaves the site as it is. With
   `RESET_GH_PAGES: true`, part 2's commit also removes everything that the run did not build.
-  Chromatic is not run unless the caller passes `CHROMATIC: true`, because it can cost snapshots;
-  part 2 keeps the Chromatic pages that workflows 53 and 55 have already published. The
+  Chromatic is not run unless the caller passes `CHROMATIC: main` or `CHROMATIC: all` (main and
+  each open pull request), because it can cost snapshots; part 2 keeps the Chromatic pages that
+  workflows 53 and 55 have already published. The
   wrapper should call part 2 with `if: ${{ !cancelled() }}`, so that one failed or timed-out build
   does not keep the other reports from being published (example at the top of `02`).
   `123-test-gh-pages-rebuild.yml` tests part 2 against scratch branches of this repo.

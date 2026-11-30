@@ -6,12 +6,16 @@ name: "02-gh-pages-rebuild"
 # (04-gh-pages-rebuild-part-2.yml), called next by the same wrapper, publishes
 # the artifacts of this run in one commit.  See ucsb-cs156/workflows#61.
 #
-# Chromatic is NOT run unless the caller passes CHROMATIC: true.  The Chromatic
-# pages on the site are links to builds that Chromatic keeps; workflows 53 and
-# 55 refresh them on every frontend push, and part 2 keeps the ones that are
-# already published.  Running Chromatic here can cost snapshots (one build for
-# main and one for each open PR), so it is for the rare case where those pages
-# are missing and cannot wait for the next push.  See ucsb-cs156/workflows#66.
+# Chromatic is NOT run unless the caller asks for it with CHROMATIC:
+#
+#   none  (default) no Chromatic; part 2 keeps the pages already on the site
+#   main  run Chromatic for main only
+#   all   run Chromatic for main and for each open PR
+#
+# The Chromatic pages on the site are links to builds that Chromatic keeps, and
+# workflows 53 and 55 refresh them on every frontend push.  Running Chromatic
+# here can cost snapshots, so it is for the rare case where those pages are
+# missing and cannot wait for the next push.  See ucsb-cs156/workflows#66.
 #
 # Example wrapper, .github/workflows/02-gh-pages-rebuild.yml in a project repo:
 #
@@ -23,9 +27,13 @@ name: "02-gh-pages-rebuild"
 #           type: boolean
 #           description: full reset of site?
 #         chromatic:
-#           type: boolean
-#           default: false
-#           description: "also run Chromatic for main and each open PR? (normally not needed; can cost snapshots)"
+#           type: choice
+#           description: "run Chromatic too? Normally not needed, and it can cost snapshots. all = main and each open PR"
+#           default: none
+#           options:
+#             - none
+#             - main
+#             - all
 #   permissions:
 #     contents: write
 #     pages: write
@@ -57,7 +65,7 @@ on:
     secrets:
       GH_TOKEN:
         required: true
-      CHROMATIC_PROJECT_TOKEN: # only used when CHROMATIC is true
+      CHROMATIC_PROJECT_TOKEN: # only used when CHROMATIC is main or all
         required: false
       TEST_PROPERTIES:
         required: false
@@ -91,12 +99,12 @@ on:
         type: boolean
         default: true
       CHROMATIC:
-        description: Also run Chromatic for main and for each open PR. Off by default, because it can cost snapshots.
+        description: "Run Chromatic too: none (default), main, or all (main and each open PR). It can cost snapshots."
         required: false
-        type: boolean
-        default: false
+        type: string
+        default: none
       EXTERNALS:
-        description: Only with CHROMATIC. Globs, one per line, relative to the repository root; as in workflows 53 and 55.
+        description: Only used when Chromatic runs. Globs, one per line, relative to the repository root; as in workflows 53 and 55.
         required: false
         type: string
         default: 'frontend/public/**'
@@ -124,6 +132,15 @@ jobs:
       pull_requests: ${{ steps.get-prs.outputs.pull_requests }}
 
     steps:
+    - name: Check the CHROMATIC input
+      env:
+        CHROMATIC: ${{ inputs.CHROMATIC }}
+      run: |
+        case "${CHROMATIC}" in
+          none|main|all) echo "CHROMATIC: ${CHROMATIC}" ;;
+          *) echo "::error title=Unknown value for CHROMATIC::CHROMATIC must be none, main or all, but it is '${CHROMATIC}'."
+             exit 1 ;;
+        esac
     - name: Say where the reset happens now
       if: ${{ inputs.RESET_GH_PAGES }}
       run: |
@@ -180,7 +197,7 @@ jobs:
     name: b - Chromatic (main)
     runs-on: ubuntu-latest
     needs: [initialize]
-    if: ${{ inputs.FRONTEND && inputs.CHROMATIC }}
+    if: ${{ inputs.FRONTEND && (inputs.CHROMATIC == 'main' || inputs.CHROMATIC == 'all') }}
     env:
       destination: frontend/chromatic_static   
 
@@ -528,7 +545,7 @@ jobs:
     name: b - Chromatic (${{ matrix.value.number }}, ${{ matrix.value.headRefName }})
     runs-on: ubuntu-latest
     needs: [initialize]
-    if: ${{ inputs.FRONTEND && inputs.CHROMATIC && needs.initialize.outputs.pull_requests != '[]' && needs.initialize.outputs.pull_requests != '' }}
+    if: ${{ inputs.FRONTEND && inputs.CHROMATIC == 'all' && needs.initialize.outputs.pull_requests != '[]' && needs.initialize.outputs.pull_requests != '' }}
 
     env:
       destination: frontend/prs/${{ matrix.value.number }}/chromatic  
