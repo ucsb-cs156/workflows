@@ -65,6 +65,22 @@ jobs:
         working-directory: ./frontend
       - run: npm test
         working-directory: ./frontend
+      # Runs only when `npm test` passed. If `npm test` fails, this step is skipped and the steps below behave as before.
+      - name: Check that the tests left a coverage report
+        id: check-coverage-report
+        working-directory: ./frontend
+        run: |
+          report=coverage/index.html
+          marker="Code coverage report for"
+          if [ ! -f "${report}" ]; then
+            echo "::error title=No coverage report::frontend/${report} does not exist after npm test. Usually coverage is turned off in the Vitest configuration (coverage.enabled), or the coverage reporters do not include 'html'. Nothing was published."
+            exit 1
+          fi
+          if ! grep -q "${marker}" "${report}"; then
+            echo "::error title=Not a coverage report::frontend/${report} does not contain '${marker}', so it is not a coverage report (for example a placeholder). Usually coverage is turned off in the Vitest configuration (coverage.enabled), or the coverage reporters do not include 'html'. Nothing was published."
+            exit 1
+          fi
+          echo "Found a coverage report in frontend/${report}"
       - name: Upload coverage report to Artifacts
         if: always() # always upload artifacts, even if tests fail
         uses: actions/upload-artifact@v7
@@ -84,7 +100,7 @@ jobs:
           echo "prefix=${prefix}" >> "$GITHUB_ENV"
       
       - name: Deploy 🚀
-        if: always() # always upload artifacts, even if tests fail
+        if: ${{ always() && steps.check-coverage-report.outcome != 'failure' }} # publish even if tests fail, but never when the report check failed
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
         uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49

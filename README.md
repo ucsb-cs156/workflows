@@ -61,6 +61,14 @@ Each workflow starts with a comment showing an example invocation.
   `python/gh_pages_smoke_test.py` (tests in `python/test_gh_pages_smoke_test.py`, with saved
   pages in `python/fixtures/gh_pages_smoke_test/`); a new kind of report needs an entry in `KINDS`
   there.
+* `32-frontend-coverage.yml`: runs `npm test` in `frontend/` (Vitest) and publishes
+  `frontend/coverage` to the repo's GitHub Pages site (`coverage/` for main, `prs/<N>/coverage/`
+  for PRs). After `npm test` passes, a step fails the job when `frontend/coverage/index.html` does
+  not exist or does not contain `Code coverage report for` (the marker that the smoke test, `124`
+  and `127`, looks for); the usual causes are coverage turned off in the Vitest configuration, or
+  no `html` reporter. In that case nothing is published: the page already on the site stays, and
+  the deploy step does not run. When `npm test` itself fails, the check is skipped and the later
+  steps behave as before.
 * `37-frontend-storybook-coverage.yml`: reports which React components and pages under
   `frontend/src/main` have no matching story under `frontend/src/stories` (one-to-one directory
   mirroring convention), as a table in the job summary of each run, and publishes an HTML copy to
