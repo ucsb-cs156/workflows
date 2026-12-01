@@ -39,6 +39,19 @@ Each workflow starts with a comment showing an example invocation.
   (`chromatic` by default, because of its cost), and a dry run that only lists what would be
   re-run. It needs the `PAT` secret. The header of the file lists what to know before using it;
   the rules are in `python/rerun_pr_checks.py` (tests in `python/test_rerun_pr_checks.py`).
+* `124-smoke-test-gh-pages-sites.yml` and `127-smoke-test-gh-pages-site-by-url.yml`: started by
+  hand in this repository. A smoke test of a published GitHub Pages site: it follows every report
+  link on the index page (the row for main and the rows of the open pull requests) and checks that
+  the page behind it is of the kind the link promises, for example that a `coverage` link leads to
+  a coverage report and not to a placeholder or a "not found" page. It does not read what a report
+  says. `124` has a dropdown: one of the eight project repos of `ucsb-cs156`, or `ALL` (one job
+  per site). `127` takes the address of any course site, for example a team's
+  `https://ucsb-cs156-f26.github.io/proj-courses-f26-01`; addresses outside `ucsb-cs156` and
+  `ucsb-cs156-*` are refused. Both need no token and change nothing. The job summary lists each
+  link that is not right, with what was expected and what was found. The rules are in
+  `python/gh_pages_smoke_test.py` (tests in `python/test_gh_pages_smoke_test.py`, with saved
+  pages in `python/fixtures/gh_pages_smoke_test/`); a new kind of report needs an entry in `KINDS`
+  there.
 * `37-frontend-storybook-coverage.yml`: reports which React components and pages under
   `frontend/src/main` have no matching story under `frontend/src/stories` (one-to-one directory
   mirroring convention), as a table in the job summary of each run, and publishes an HTML copy to

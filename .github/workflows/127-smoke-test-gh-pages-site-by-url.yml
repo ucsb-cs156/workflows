@@ -1,0 +1,70 @@
+name: "127-smoke-test-gh-pages-site-by-url: does each report link on this site lead to a real report?"
+
+# Started by hand, in this repository.  The same smoke test as
+# 124-smoke-test-gh-pages-sites.yml, for one site that is given by its address
+# (ucsb-cs156/workflows#68).  Use it for the site of a team's repo, for
+# example
+#
+#   https://ucsb-cs156-f26.github.io/proj-courses-f26-01
+#
+# The test fetches the index page of the site, follows every report link on
+# it, in the row for main and in the rows of the open pull requests, and checks
+# that the page behind the link is of the kind that the link promises (a
+# javadoc link leads to a javadoc page, and so on; the list is in the header of
+# workflow 124).  A link that does not answer, or that leads to a page of
+# another kind, fails the run.  The job summary lists the links that are not
+# right: what was expected, and what was found.
+#
+# The address
+#
+#   * must be the front page of the site of a course repo: the organization is
+#     ucsb-cs156, or its name starts with "ucsb-cs156-".  Any other address is
+#     refused, and nothing is fetched.
+#   * may also be the address of the repository itself,
+#     https://github.com/<organization>/<repo>.
+#
+# The sites are public, so this workflow needs no token, and it changes
+# nothing: not on the site, and not in the team's repo.  The rules are in
+# python/gh_pages_smoke_test.py, with unit tests in
+# python/test_gh_pages_smoke_test.py (run by 121-python-unit-tests.yml).
+
+run-name: "127 smoke test: ${{ inputs.site_url || 'self-test (findings are reported but do not fail)' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      site_url:
+        description: "Address of the site, e.g. https://ucsb-cs156-f26.github.io/proj-courses-f26-01"
+        type: string
+        required: true
+  # Self-test.  On a pull request that changes this workflow or its script, the
+  # site of proj-dining is checked, given by the address of its repository.
+  # What it finds is reported, but does not fail the check.
+  pull_request:
+    paths:
+      - '.github/workflows/127-smoke-test-gh-pages-site-by-url.yml'
+      - 'python/gh_pages_smoke_test.py'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the report links
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - name: Check the report links of the site
+        env:
+          SITE_URL: ${{ inputs.site_url }}
+          SELF_TEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          if [ "${SELF_TEST}" = "true" ]; then
+            python3 python/gh_pages_smoke_test.py --site-url "https://github.com/ucsb-cs156/proj-dining" --report-only
+          else
+            python3 python/gh_pages_smoke_test.py --site-url "${SITE_URL}"
+          fi
