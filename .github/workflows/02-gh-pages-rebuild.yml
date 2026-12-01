@@ -442,11 +442,41 @@ jobs:
         if_no_artifact_found: warn
 
     - name: Stryker (main, incremental)
+      id: stryker
       working-directory: ./frontend
       continue-on-error: true
       run: |
         npx stryker run --incremental --incrementalFile history/stryker-incremental-main.json
-     
+
+    # For the index page of the site, which marks the Stryker link with a check
+    # or a cross (ucsb-cs156/workflows#77).  The file goes into the report's
+    # folder, so it is published together with the report, and it replaces the
+    # result of the previous run.  Jekyll reads the lines between the dashes; the
+    # line below them is what the published file contains.  Nothing is written
+    # when Stryker did not run, or when the run was cancelled (a newer push, or
+    # the time limit): the cell then says "N/A", as it does while a run is going.
+    # The same step is in 33-frontend-pr-mutation-testing.yml, in
+    # 34-frontend-main-mutation-testing.yml and once more in this file.
+    # Change them together.
+    - name: Record whether Stryker passed, for the index page
+      if: ${{ !cancelled() && (steps.stryker.outcome == 'success' || steps.stryker.outcome == 'failure') }}
+      env:
+        OUTCOME: ${{ steps.stryker.outcome }}
+      run: |
+        folder=frontend/reports/mutation
+        mkdir -p "${folder}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${folder}/mutation.html" ]; then written=true; else written=false; fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${folder}/report-result.json"
+        cat "${folder}/report-result.json"
+
     - name: Upload stryker incremental file to Artifacts
       uses: actions/upload-artifact@v7
       with:
@@ -460,7 +490,10 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: f-stryker
-        path: frontend/reports/mutation/mutation.html
+        # Both files are in the same folder, so both are at the top of the artifact.
+        path: |
+          frontend/reports/mutation/mutation.html
+          frontend/reports/mutation/report-result.json
         overwrite: true
 
 
@@ -871,10 +904,39 @@ jobs:
         check_artifacts: true
         if_no_artifact_found: warn
     - name: Stryker (main, incremental)
+      id: stryker
       working-directory: ./frontend
       continue-on-error: true
       run: |
         npx stryker run --incremental --incrementalFile history/stryker-incremental-${{ matrix.value.number }}.json
+    # For the index page of the site, which marks the Stryker link with a check
+    # or a cross (ucsb-cs156/workflows#77).  The file goes into the report's
+    # folder, so it is published together with the report, and it replaces the
+    # result of the previous run.  Jekyll reads the lines between the dashes; the
+    # line below them is what the published file contains.  Nothing is written
+    # when Stryker did not run, or when the run was cancelled (a newer push, or
+    # the time limit): the cell then says "N/A", as it does while a run is going.
+    # The same step is in 33-frontend-pr-mutation-testing.yml, in
+    # 34-frontend-main-mutation-testing.yml and once more in this file.
+    # Change them together.
+    - name: Record whether Stryker passed, for the index page
+      if: ${{ !cancelled() && (steps.stryker.outcome == 'success' || steps.stryker.outcome == 'failure') }}
+      env:
+        OUTCOME: ${{ steps.stryker.outcome }}
+      run: |
+        folder=frontend/reports/mutation
+        mkdir -p "${folder}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${folder}/mutation.html" ]; then written=true; else written=false; fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${folder}/report-result.json"
+        cat "${folder}/report-result.json"
     - name: Upload stryker incremental file to Artifacts
       uses: actions/upload-artifact@v7
       with:
@@ -886,7 +948,10 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: prs-${{ matrix.value.number }}-f-stryker
-        path: ${{ env.destination }}/mutation.html
+        # Both files are in the same folder, so both are at the top of the artifact.
+        path: |
+          ${{ env.destination }}/mutation.html
+          ${{ env.destination }}/report-result.json
         overwrite: true
 
   g-build-storybook-coverage-for-each-pr:
