@@ -78,7 +78,7 @@ Each workflow starts with a comment showing an example invocation.
   are. If the site then has no pages for main, or pages that lead nowhere, `53` publishes fallback
   pages: one forwards to the latest Storybook that Chromatic has for the branch
   (`https://<branch>--<app id>.chromatic.com`), the other to the build whose results Chromatic
-  carried over. The app id comes from Chromatic's own log of the run, not from
+  carried over. The app id comes from the diagnostics file that Chromatic writes in the run, not from
   `frontend/chromatic.config.json`, because a repo that was made from another one has that other
   repo's file.
   These replace the local copies of the two workflows that each project repo used to carry.
