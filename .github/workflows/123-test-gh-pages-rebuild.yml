@@ -140,6 +140,8 @@ jobs:
           result pr/f-stryker/report-result.json failed false
           # the PR: Pitest passed, and wrote a report (ucsb-cs156/workflows#84)
           result pr/d-pitest/report-result.json passed true
+          # main: the coverage is below a threshold (ucsb-cs156/workflows#85)
+          result main/e-coverage/report-result.json failed true
 
       # The artifact names and shapes below are those of 02-gh-pages-rebuild.yml.
       - uses: actions/upload-artifact@v7
@@ -296,6 +298,7 @@ jobs:
             new "${s}" jacoco/index.html
             new "${s}" coverage/index.html
             new "${s}" coverage/components/Example.jsx.html
+            new "${s}" coverage/report-result.json
             new "${s}" stryker/mutation.html
             new "${s}" stryker/report-result.json
             new "${s}" storybook-coverage/index.html

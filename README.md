@@ -31,6 +31,8 @@ Each workflow starts with a comment showing an example invocation.
     Pitest did not run because an earlier step failed, so that an older report, with its older
     mark, does not stay on the site. `128-test-report-result-step.yml` runs this form of the step
     by itself, and checks that its copies in the workflows do not differ.
+  * Frontend coverage: `32` and the two coverage jobs of the rebuild, with the same step. A page
+    that is not a coverage report (a placeholder) does not count as a report, so it gets no ✅.
 * `02-gh-pages-rebuild.yml` and `04-gh-pages-rebuild-part-2.yml`: rebuild a repo's whole GitHub
   Pages site, started by hand. Part 1 (`02`) builds every report for main and for each open pull
   request and uploads each one as an artifact; it does not write to `gh-pages`. Part 2 (`04`),
