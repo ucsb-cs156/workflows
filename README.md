@@ -15,8 +15,9 @@ Each workflow starts with a comment showing an example invocation.
   After publishing the page, `01` also looks at the `prs/<number>/` folders on `gh-pages`, where the
   reports of each pull request are, and removes those whose pull request has been closed for at
   least `PRUNE_GRACE_DAYS` days (default 7), at most `PRUNE_MAX` (default 50) per run, in one
-  commit. `PRUNE_CLOSED_PRS` selects `off`, `dry-run` (the default: only list in the job summary
-  what would be removed) or `on`. The work is done by `python/gh_pages_prune.py` (tests in
+  commit. `PRUNE_CLOSED_PRS` selects `on` (the default), `dry-run` (only list in the job summary
+  what would be removed) or `off`; a repo that wants to keep the folders passes one of the last
+  two in its wrapper. A removed folder stays in the history of `gh-pages`. The work is done by `python/gh_pages_prune.py` (tests in
   `python/test_gh_pages_prune.py`, and `126-test-gh-pages-prune.yml` against scratch branches).
   The page can also show how the run behind a report ended: a ✅ or a ❌ after the link, or
   "N/A ❌" when the run failed before it wrote a report. It knows this from a file named
