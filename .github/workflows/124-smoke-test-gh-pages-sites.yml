@@ -1,0 +1,94 @@
+name: "124-smoke-test-gh-pages-sites: does each report link on a project's site lead to a real report?"
+
+# Started by hand, in this repository.  A smoke test of the GitHub Pages sites
+# of the eight project repos of ucsb-cs156 (ucsb-cs156/workflows#68).
+#
+# Choose one site, or ALL.  For each site, the test fetches the index page
+# (https://ucsb-cs156.github.io/<repo>/), follows every report link on it, in
+# the row for main and in the rows of the open pull requests, and checks that
+# the page behind the link is of the kind that the link promises:
+#
+#   javadoc                a javadoc page
+#   jacoco                 a JaCoCo coverage report
+#   pitest                 a Pitest mutation testing report
+#   coverage               a frontend coverage report, and not the placeholder
+#                          "Coverage artifacts were not generated ..."
+#   stryker/mutation.html  a Stryker mutation testing report
+#   storybook-coverage     a Storybook coverage report
+#   chromatic              a page that forwards to a chromatic.com address
+#   chromatic/build.html   the same
+#
+# It does not read what a report says.  A link that does not answer, or that
+# leads to a page of another kind, fails the job of that site.  There is one
+# job per site, so the run page shows which sites failed, and each job's
+# summary lists the links that are not right: what was expected, and what was
+# found.
+#
+# A link that fits no kind above is listed as "unknown kind", with a warning.
+# It does not fail the job as long as its page answers.
+#
+# For the site of any other course repo, for example a team's repo, use
+# 127-smoke-test-gh-pages-site-by-url.yml: it takes the address of the site.
+#
+# The sites are public, so this workflow needs no token, and it changes
+# nothing.  The rules are in python/gh_pages_smoke_test.py, with unit tests in
+# python/test_gh_pages_smoke_test.py (run by 121-python-unit-tests.yml).
+
+run-name: "124 smoke test: ${{ inputs.site || 'ALL (self-test: findings are reported but do not fail)' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: "Which site to check"
+        type: choice
+        default: ALL
+        # Keep this list the same as the list in the matrix below.
+        options:
+          - ALL
+          - proj-courses
+          - proj-dining
+          - proj-dining-caching-proxy
+          - proj-frontiers
+          - proj-happycows
+          - proj-citelines
+          - proj-scaffold
+          - proj-ta-apply
+  # Self-test.  On a pull request that changes this workflow or its script, all
+  # eight sites are checked, to show that the script still works against the
+  # real sites.  What it finds is reported in the same way, but does not fail
+  # the check: the state of the sites has nothing to do with the pull request.
+  # A site whose index page cannot be read still fails it.
+  pull_request:
+    paths:
+      - '.github/workflows/124-smoke-test-gh-pages-sites.yml'
+      - 'python/gh_pages_smoke_test.py'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.site }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # ALL, and the self-test: the eight sites.  Otherwise the one chosen.
+        site: ${{ fromJSON((github.event_name != 'workflow_dispatch' || inputs.site == 'ALL') && '["proj-courses", "proj-dining", "proj-dining-caching-proxy", "proj-frontiers", "proj-happycows", "proj-citelines", "proj-scaffold", "proj-ta-apply"]' || format('["{0}"]', inputs.site)) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - name: Check the report links of the site
+        env:
+          SITE: ${{ matrix.site }}
+          SELF_TEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          args=(--site-url "https://ucsb-cs156.github.io/${SITE}/")
+          if [ "${SELF_TEST}" = "true" ]; then
+            args+=(--report-only)
+          fi
+          python3 python/gh_pages_smoke_test.py "${args[@]}"
