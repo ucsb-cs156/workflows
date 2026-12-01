@@ -33,6 +33,9 @@ Each workflow starts with a comment showing an example invocation.
     by itself, and checks that its copies in the workflows do not differ.
   * Frontend coverage: `32` and the two coverage jobs of the rebuild, with the same step. A page
     that is not a coverage report (a placeholder) does not count as a report, so it gets no ✅.
+  * JaCoCo: `12` and the two JaCoCo jobs of the rebuild, with the same step. "Passed" is the whole
+    of `mvn test jacoco:report verify`, so a ❌ can also mean a failing test or another check of
+    `verify`. Workflow `12` now publishes the result also when a build left no report.
 * `02-gh-pages-rebuild.yml` and `04-gh-pages-rebuild-part-2.yml`: rebuild a repo's whole GitHub
   Pages site, started by hand. Part 1 (`02`) builds every report for main and for each open pull
   request and uploads each one as an artifact; it does not write to `gh-pages`. Part 2 (`04`),

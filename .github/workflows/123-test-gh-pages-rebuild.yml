@@ -142,6 +142,10 @@ jobs:
           result pr/d-pitest/report-result.json passed true
           # main: the coverage is below a threshold (ucsb-cs156/workflows#85)
           result main/e-coverage/report-result.json failed true
+          # main: the Maven build passed; the PR: a test failed, so there is no
+          # JaCoCo report, only the file that says so (ucsb-cs156/workflows#86)
+          result main/c-jacoco/report-result.json passed true
+          result pr/c-jacoco/report-result.json failed false
 
       # The artifact names and shapes below are those of 02-gh-pages-rebuild.yml.
       - uses: actions/upload-artifact@v7
@@ -186,6 +190,12 @@ jobs:
         with:
           name: prs-${{ needs.setup.outputs.pr }}-a-javadoc
           path: pr/a-javadoc
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        if: ${{ needs.setup.outputs.pr != '' }}
+        with:
+          name: prs-${{ needs.setup.outputs.pr }}-c-jacoco
+          path: pr/c-jacoco # the folder, as in part 1: here it holds the result alone
           overwrite: true
       - uses: actions/upload-artifact@v7
         if: ${{ needs.setup.outputs.pr != '' }}
@@ -296,6 +306,7 @@ jobs:
             new "${s}" chromatic/index.html
             new "${s}" chromatic/build.html
             new "${s}" jacoco/index.html
+            new "${s}" jacoco/report-result.json
             new "${s}" coverage/index.html
             new "${s}" coverage/components/Example.jsx.html
             new "${s}" coverage/report-result.json
@@ -328,16 +339,17 @@ jobs:
             gone "${s}" started.txt
 
             # the PR: three reports were built, one of them (pitest) with the
-            # file that says how its run ended; Stryker failed before it wrote
-            # a report (what is published for it is that file alone); and the
-            # others were not built
+            # file that says how its run ended; Stryker and the Maven build
+            # failed before they wrote a report (what is published for them is
+            # that file alone); and the others were not built
             if [ -n "${PR}" ]; then
               new "${s}" "prs/${PR}/javadoc/index.html"
               new "${s}" "prs/${PR}/coverage/index.html"
               new "${s}" "prs/${PR}/pitest/index.html"
               new "${s}" "prs/${PR}/pitest/report-result.json"
               new "${s}" "prs/${PR}/stryker/report-result.json"
-              gone "${s}" "prs/${PR}/jacoco"
+              new "${s}" "prs/${PR}/jacoco/report-result.json"
+              gone "${s}" "prs/${PR}/jacoco/index.html"
               gone "${s}" "prs/${PR}/storybook-coverage"
               # no new Chromatic page for the PR: the old one is kept, reset or not
               old "${s}" "prs/${PR}/chromatic/index.html"
