@@ -110,8 +110,9 @@ jobs:
           # Without this, Chromatic does nothing for a commit whose build has
           # already passed, and a person who ticked "full build" would get no build.
           forceRebuild: ${{ inputs.FULL_BUILD }}
-          # A copy of what Chromatic prints, for the step below.  Outside the
-          # repository, so that the working tree stays clean.
+          # What Chromatic knows at the end of the run, as JSON, for the step
+          # below.  Outside the repository, so that the working tree stays clean.
+          diagnosticsFile: ${{ runner.temp }}/chromatic-diagnostics.json
           logFile: ${{ runner.temp }}/chromatic.log
 
       # When no story is affected by the change, Chromatic makes no build and
@@ -130,8 +131,9 @@ jobs:
       #   build.html   the build that Chromatic named in this run, which is the
       #                build whose results it carried over to this commit
       #
-      # The app id is taken from the address of that build in Chromatic's own
-      # log, so it is the project that CHROMATIC_PROJECT_TOKEN belongs to.  It is
+      # The app id is taken from the address of that build in the diagnostics
+      # file that Chromatic wrote in this run (.ancestorBuild.webUrl), so it is
+      # the project that CHROMATIC_PROJECT_TOKEN belongs to.  It is
       # NOT taken from frontend/chromatic.config.json: a repo that was made from
       # another one (a team's repo, or a repo made from a template) has the file
       # of that other repo, with that other repo's project in it.
@@ -140,6 +142,7 @@ jobs:
         env:
           STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
           BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
+          CHROMATIC_DIAGNOSTICS: ${{ runner.temp }}/chromatic-diagnostics.json
           CHROMATIC_LOG: ${{ runner.temp }}/chromatic.log
           BRANCH: ${{ github.event.repository.default_branch || 'main' }}
           GH_TOKEN: ${{ github.token }}
@@ -172,8 +175,14 @@ jobs:
             exit 0
           fi
 
-          # The last build that Chromatic named in this run.
-          build_url=$(grep -o -E 'https://www\.chromatic\.com/build\?appId=[0-9a-f]+&number=[0-9]+' "${CHROMATIC_LOG}" 2>/dev/null | tail -n 1 || true)
+          # The build whose results Chromatic carried over to this commit.
+          ls -l "${CHROMATIC_DIAGNOSTICS}" "${CHROMATIC_LOG}" || true
+          jq '{skip, build: (.build | {number, status, webUrl, storybookUrl}?), ancestorBuild, announcedBuild: (.announcedBuild | {number, status}?)}' "${CHROMATIC_DIAGNOSTICS}" || true
+          grep -c 'chromatic.com/build' "${CHROMATIC_LOG}" || true
+          build_url=$(jq -r '.ancestorBuild.webUrl // empty' "${CHROMATIC_DIAGNOSTICS}" 2>/dev/null || true)
+          if ! echo "${build_url}" | grep -q -E '^https://www\.chromatic\.com/build\?appId=[0-9a-f]+&number=[0-9]+$'; then
+            build_url=""
+          fi
           if [ -z "${build_url}" ]; then
             echo "::warning title=No Chromatic pages for main::Chromatic made no build, and the redirect pages for main on the site are ${pages}. Fallback pages could not be made either, because Chromatic's log names no build. The links stay as they are until a change affects a story; to get them now, run this workflow by hand with 'full build' ticked, which captures every story."
             echo "publish=false" >> "$GITHUB_OUTPUT"
