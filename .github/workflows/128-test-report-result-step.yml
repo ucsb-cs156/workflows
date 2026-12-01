@@ -1,0 +1,192 @@
+name: "128-test-report-result-step: the step that tells the index page whether a report's run passed"
+
+# Several workflows here publish a report to a project's gh-pages site and put a
+# file named report-result.json next to it, which says whether the run behind
+# the report passed.  The index page shows a check or a cross from it
+# (docs-index/index.md; ucsb-cs156/workflows#77 and the issues that followed).
+#
+# The step that writes the file is called "Record whether <tool> passed, for the
+# index page".  A reusable workflow cannot share a step with another one without
+# every caller depending on a second file at @main, so the step is repeated: its
+# "run:" part is the same everywhere, and what differs is in its "env:".
+#
+# This test
+#
+#   1. finds every copy of the step, and fails when two copies differ in "run:"
+#      or "if:", or when a copy is missing from, or new to, the list below;
+#   2. runs the step by itself, outside a workflow, for each case: the run
+#      passed or failed, and it left a report, another page, or nothing.
+#
+# The older form of the step, in the Stryker workflows (33, 34 and the two
+# Stryker jobs of 02), is not covered here.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/128-test-report-result-step.yml'
+      - '.github/workflows/02-gh-pages-rebuild.yml'
+      - '.github/workflows/12-backend-jacoco.yml'
+      - '.github/workflows/13-backend-incremental-pitest.yml'
+      - '.github/workflows/14-backend-pitest.yml'
+      - '.github/workflows/32-frontend-coverage.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Compare the copies of the step, and run it
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Find every copy of the step
+        run: |
+          ruby -ryaml -rjson -e '
+            copies = []
+            Dir.glob(".github/workflows/*.yml").sort.each do |file|
+              workflow = YAML.load_file(file)
+              (workflow["jobs"] || {}).each do |job, definition|
+                (definition["steps"] || []).each do |step|
+                  next unless step["name"].to_s =~ /\ARecord whether .+ passed, for the index page\z/
+                  next unless (step["env"] || {}).key?("FOLDER")
+                  copies << { "file" => File.basename(file), "job" => job, "name" => step["name"],
+                              "if" => step["if"], "env" => step["env"], "run" => step["run"] }
+                end
+              end
+            end
+            File.write("copies.json", JSON.pretty_generate(copies))
+          '
+          jq -r '.[] | "\(.file)  \(.job)  \(.env.FOLDER)"' copies.json
+
+      - name: The copies are the ones that are expected, and they do not differ
+        run: |
+          failures=0
+          bad() {
+            echo "::error::$1"
+            failures=$((failures + 1))
+          }
+
+          # One line per copy: workflow file, job, and the folder of the report.
+          # A workflow that starts to write the file gets a line here.
+          cat > expected.txt <<'EOF'
+          02-gh-pages-rebuild.yml  build-pitest-main  target/pit-reports
+          02-gh-pages-rebuild.yml  d-build-pitest-for-each-pr  target/pit-reports
+          13-backend-incremental-pitest.yml  build  target/pit-reports
+          14-backend-pitest.yml  build  target/pit-reports
+          EOF
+          jq -r '.[] | "\(.file)  \(.job)  \(.env.FOLDER)"' copies.json > found.txt
+          if diff expected.txt found.txt; then
+            echo "ok  $(wc -l < found.txt | tr -d ' ') copies, in the expected places"
+          else
+            bad "The copies of the step are not where this test expects them (see the diff above: lines with < are expected, lines with > were found). Update the list in this test."
+          fi
+
+          if [ "$(jq '[.[].run] | unique | length' copies.json)" = "1" ]; then
+            echo "ok  the run: part is the same in every copy"
+          else
+            bad "The run: part of the step differs between copies. It must be the same everywhere; put differences into env:."
+            jq -r 'group_by(.run)[] | "--- in: " + (map(.file + " " + .job) | join(", ")) + "\n" + .[0].run' copies.json
+          fi
+
+          # Written in two pieces, so that GitHub does not take it for an
+          # expression of this workflow and replace it before the script runs.
+          not_cancelled='$''{{ !cancelled() }}'
+          if [ "$(jq -r '[.[].if] | unique | join("|")' copies.json)" = "${not_cancelled}" ]; then
+            echo "ok  every copy runs unless the job was cancelled"
+          else
+            bad "Every copy must have the same if:, the one that lets it run unless the job was cancelled, so that a run that failed early still writes its result."
+          fi
+
+          missing=$(jq -r '.[] | select((.env | has("OUTCOME") and has("FOLDER") and has("REPORT") and has("MARKER")) | not) | "\(.file) \(.job)"' copies.json)
+          if [ -z "${missing}" ]; then
+            echo "ok  every copy sets OUTCOME, FOLDER, REPORT and MARKER"
+          else
+            bad "These copies do not set OUTCOME, FOLDER, REPORT and MARKER: ${missing}"
+          fi
+
+          unset_outcome=$(jq -r '.[] | select(.env.OUTCOME | test("^\\$\\{\\{ steps\\.[a-z_-]+\\.outcome \\}\\}$") | not) | "\(.file) \(.job): \(.env.OUTCOME)"' copies.json)
+          if [ -z "${unset_outcome}" ]; then
+            echo "ok  every copy takes OUTCOME from the outcome of a step"
+          else
+            bad "OUTCOME must be the outcome of the step that ran the tool: ${unset_outcome}"
+          fi
+
+          if [ "${failures}" -gt 0 ]; then
+            exit 1
+          fi
+
+      - name: Run the step by itself, for each case
+        run: |
+          jq -r '.[0].run' copies.json > step.sh
+          work=$(mktemp -d)
+          head_commit=$(git rev-parse HEAD)
+          failures=0
+
+          # try <label> <outcome> <what is in the folder> <commit or ""> <expected result> <expected written>
+          #   what is in the folder: report | other | empty | nothing (no folder at all)
+          try() {
+            local label=$1 outcome=$2 content=$3 commit=$4 result=$5 written=$6
+            local folder="${work}/${label}/target/pit-reports"
+            case "${content}" in
+              report) mkdir -p "${folder}"; echo "<h1>Pit Test Coverage Report</h1>" > "${folder}/index.html" ;;
+              other) mkdir -p "${folder}"; echo "<p>Coverage artifacts were not generated</p>" > "${folder}/index.html" ;;
+              empty) mkdir -p "${folder}"; : > "${folder}/index.html" ;;
+              nothing) ;;
+            esac
+            if ! OUTCOME="${outcome}" FOLDER="${folder}" REPORT=index.html MARKER="Pit Test Coverage Report" \
+                 COMMIT="${commit}" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=ucsb-cs156/proj-example \
+                 GITHUB_RUN_ID=42 bash -e step.sh > "${work}/${label}.out" 2>&1; then
+              echo "::error::${label}: the step failed"
+              cat "${work}/${label}.out"
+              failures=$((failures + 1))
+              return
+            fi
+            local expected_commit=${commit:-${head_commit}}
+            printf -- '---\nreport_result: %s\nreport_written: %s\n---\n{"result": "%s", "report_written": %s, "commit": "%s", "run": "https://github.com/ucsb-cs156/proj-example/actions/runs/42"}\n' \
+              "${result}" "${written}" "${result}" "${written}" "${expected_commit}" > "${work}/${label}.expected"
+            if diff "${work}/${label}.expected" "${folder}/report-result.json"; then
+              echo "ok  ${label}: ${result}, report written: ${written}"
+            else
+              echo "::error::${label}: report-result.json is not what was expected (see the diff above)"
+              failures=$((failures + 1))
+            fi
+            # the line after the header is JSON
+            if ! tail -n 1 "${folder}/report-result.json" | jq -e . > /dev/null; then
+              echo "::error::${label}: the last line of report-result.json is not JSON"
+              failures=$((failures + 1))
+            fi
+          }
+
+          try passed-with-report        success report  "" passed true
+          try failed-with-report        failure report  "" failed true
+          try failed-without-a-folder   failure nothing "" failed false
+          try failed-with-empty-folder  failure empty   "" failed false
+          # the tool did not run, because an earlier step of the job failed
+          try skipped-without-a-folder  skipped nothing "" failed false
+          # a page that is not the report does not count as one
+          try passed-with-another-page  success other   "" passed false
+          # in a pull request, the commit is the head of the pull request
+          try commit-of-a-pull-request  success report  0123456789abcdef0123456789abcdef01234567 passed true
+
+          # a second run in the same folder replaces the result of the first
+          folder="${work}/passed-with-report/target/pit-reports"
+          OUTCOME=failure FOLDER="${folder}" REPORT=index.html MARKER="Pit Test Coverage Report" COMMIT="" \
+            GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=ucsb-cs156/proj-example GITHUB_RUN_ID=43 \
+            bash -e step.sh > /dev/null
+          if [ "$(sed -n 2p "${folder}/report-result.json")" = "report_result: failed" ] &&
+             [ "$(grep -c . "${folder}/report-result.json")" = "5" ] &&
+             [ "$(find "${folder}" -type f | wc -l | tr -d ' ')" = "2" ]; then
+            echo "ok  a second run replaces the result"
+          else
+            echo "::error::a second run should replace report-result.json, not add to it"
+            failures=$((failures + 1))
+          fi
+
+          if [ "${failures}" -gt 0 ]; then
+            echo "::error::${failures} case(s) failed."
+            exit 1
+          fi
+          echo "All cases passed."
