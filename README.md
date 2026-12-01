@@ -24,9 +24,19 @@ Each workflow starts with a comment showing an example invocation.
   `prs/<N>/stryker/`), so that it is published by the same commit as the report. The file starts
   with a short YAML header, `report_result: passed` or `failed` and `report_written: true` or
   `false`; Jekyll reads the header, and publishes the rest of the file, one line of JSON. A report
-  folder without the file gets no mark. So far the Stryker workflows write it (`33`, `34` and the
-  two Stryker jobs of the rebuild, `02`): a workflow for another report needs the same step, and
-  no change to the page.
+  folder without the file gets no mark. A workflow for another report needs the same step, and no
+  change to the page. These write the file:
+  * Stryker: `33`, `34` and the two Stryker jobs of the rebuild, `02`.
+  * Pitest: `13`, `14` and the two Pitest jobs of the rebuild. Here the file is also written when
+    Pitest did not run because an earlier step failed, so that an older report, with its older
+    mark, does not stay on the site. `128-test-report-result-step.yml` runs this form of the step
+    by itself, and checks that its copies in the workflows do not differ.
+  * Frontend coverage: `32` and the two coverage jobs of the rebuild, with the same step. A page
+    that is not a coverage report (a placeholder) does not count as a report. In `32` such a run
+    fails, and shows "N/A ❌"; in the rebuild it gets no mark.
+  * JaCoCo: `12` and the two JaCoCo jobs of the rebuild, with the same step. "Passed" is the whole
+    of `mvn test jacoco:report verify`, so a ❌ can also mean a failing test or another check of
+    `verify`. Workflow `12` now publishes the result also when a build left no report.
 * `02-gh-pages-rebuild.yml` and `04-gh-pages-rebuild-part-2.yml`: rebuild a repo's whole GitHub
   Pages site, started by hand. Part 1 (`02`) builds every report for main and for each open pull
   request and uploads each one as an artifact; it does not write to `gh-pages`. Part 2 (`04`),
@@ -66,9 +76,10 @@ Each workflow starts with a comment showing an example invocation.
   for PRs). After `npm test` passes, a step fails the job when `frontend/coverage/index.html` does
   not exist or does not contain `Code coverage report for` (the marker that the smoke test, `124`
   and `127`, looks for); the usual causes are coverage turned off in the Vitest configuration, or
-  no `html` reporter. In that case nothing is published: the page already on the site stays, and
-  the deploy step does not run. When `npm test` itself fails, the check is skipped and the later
-  steps behave as before.
+  no `html` reporter. In that case the page is not published: it is shown in the log of the run,
+  and what is published is the `report-result.json` of the run alone, so the index page shows
+  "N/A ❌" for it and an older report does not stay on the site. When `npm test` itself fails,
+  the check is skipped and the later steps behave as before.
 * `37-frontend-storybook-coverage.yml`: reports which React components and pages under
   `frontend/src/main` have no matching story under `frontend/src/stories` (one-to-one directory
   mirroring convention), as a table in the job summary of each run, and publishes an HTML copy to
