@@ -66,6 +66,30 @@ jobs:
       - id: frontend-tests
         run: npm test
         working-directory: ./frontend
+      # Runs only when `npm test` passed (ucsb-cs156/workflows#80). When the tests
+      # leave no coverage report, or a page that is not one (a placeholder), the
+      # job fails here. The page is not published: it is shown in the log and
+      # taken out of the folder, so that what is published for this run is the
+      # result of the next step alone, and the index page says N/A with a cross.
+      - name: Check that the tests left a coverage report
+        id: check-coverage-report
+        working-directory: ./frontend
+        run: |
+          report=coverage/index.html
+          marker="Code coverage report for"
+          if [ ! -f "${report}" ]; then
+            echo "::error title=No coverage report::frontend/${report} does not exist after npm test. Usually coverage is turned off in the Vitest configuration (coverage.enabled), or the coverage reporters do not include 'html'."
+            exit 1
+          fi
+          if ! grep -q "${marker}" "${report}"; then
+            echo "::error title=Not a coverage report::frontend/${report} does not contain '${marker}', so it is not a coverage report (for example a placeholder). Usually coverage is turned off in the Vitest configuration (coverage.enabled), or the coverage reporters do not include 'html'. It is not published."
+            echo "The start of frontend/${report}:"
+            head -c 2000 "${report}"
+            echo
+            rm "${report}"
+            exit 1
+          fi
+          echo "Found a coverage report in frontend/${report}"
       # For the index page of the site, which marks the coverage link with a check or a
       # cross (ucsb-cs156/workflows#85; docs-index/index.md says how the page reads
       # the file).  The file goes into the report's folder, so it is published
@@ -76,10 +100,14 @@ jobs:
       # site.  "written" is true when the report is there and is what its name says.
       # The "run:" part is the same in every workflow that writes this file; what
       # differs is in "env:".  Change them together.
+      # Here OUTCOME is that of the check above, not of npm test: the check runs
+      # only when the tests passed, so it is "success" only when the tests passed
+      # and left a coverage report, and "skipped" (counted as failed) when they
+      # did not pass.
       - name: Record whether the frontend tests passed, for the index page
         if: ${{ !cancelled() }}
         env:
-          OUTCOME: ${{ steps.frontend-tests.outcome }}
+          OUTCOME: ${{ steps.check-coverage-report.outcome }}
           FOLDER: frontend/coverage
           REPORT: index.html
           MARKER: Code coverage report for
@@ -120,7 +148,7 @@ jobs:
           echo "prefix=${prefix}" >> "$GITHUB_ENV"
       
       - name: Deploy 🚀
-        if: always() # always upload artifacts, even if tests fail
+        if: always() # publish even if the tests or the report check failed: the folder then holds the result of the run alone
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
         uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49

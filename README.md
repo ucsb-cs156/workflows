@@ -32,7 +32,8 @@ Each workflow starts with a comment showing an example invocation.
     mark, does not stay on the site. `128-test-report-result-step.yml` runs this form of the step
     by itself, and checks that its copies in the workflows do not differ.
   * Frontend coverage: `32` and the two coverage jobs of the rebuild, with the same step. A page
-    that is not a coverage report (a placeholder) does not count as a report, so it gets no ✅.
+    that is not a coverage report (a placeholder) does not count as a report. In `32` such a run
+    fails, and shows "N/A ❌"; in the rebuild it gets no mark.
   * JaCoCo: `12` and the two JaCoCo jobs of the rebuild, with the same step. "Passed" is the whole
     of `mvn test jacoco:report verify`, so a ❌ can also mean a failing test or another check of
     `verify`. Workflow `12` now publishes the result also when a build left no report.
@@ -70,6 +71,15 @@ Each workflow starts with a comment showing an example invocation.
   `python/gh_pages_smoke_test.py` (tests in `python/test_gh_pages_smoke_test.py`, with saved
   pages in `python/fixtures/gh_pages_smoke_test/`); a new kind of report needs an entry in `KINDS`
   there.
+* `32-frontend-coverage.yml`: runs `npm test` in `frontend/` (Vitest) and publishes
+  `frontend/coverage` to the repo's GitHub Pages site (`coverage/` for main, `prs/<N>/coverage/`
+  for PRs). After `npm test` passes, a step fails the job when `frontend/coverage/index.html` does
+  not exist or does not contain `Code coverage report for` (the marker that the smoke test, `124`
+  and `127`, looks for); the usual causes are coverage turned off in the Vitest configuration, or
+  no `html` reporter. In that case the page is not published: it is shown in the log of the run,
+  and what is published is the `report-result.json` of the run alone, so the index page shows
+  "N/A ❌" for it and an older report does not stay on the site. When `npm test` itself fails,
+  the check is skipped and the later steps behave as before.
 * `37-frontend-storybook-coverage.yml`: reports which React components and pages under
   `frontend/src/main` have no matching story under `frontend/src/stories` (one-to-one directory
   mirroring convention), as a table in the job summary of each run, and publishes an HTML copy to
