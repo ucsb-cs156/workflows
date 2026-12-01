@@ -71,13 +71,17 @@ jobs:
 
           # One line per copy: workflow file, job, and the folder of the report.
           # A workflow that starts to write the file gets a line here.
-          cat > expected.txt <<'EOF'
+          cat > expected-places.txt <<'EOF'
+          02-gh-pages-rebuild.yml  build-coverage-main  frontend/coverage
           02-gh-pages-rebuild.yml  build-pitest-main  target/pit-reports
           02-gh-pages-rebuild.yml  d-build-pitest-for-each-pr  target/pit-reports
+          02-gh-pages-rebuild.yml  e-build-coverage-for-each-pr  frontend/coverage
           13-backend-incremental-pitest.yml  build  target/pit-reports
           14-backend-pitest.yml  build  target/pit-reports
+          32-frontend-coverage.yml  build  frontend/coverage
           EOF
-          jq -r '.[] | "\(.file)  \(.job)  \(.env.FOLDER)"' copies.json > found.txt
+          LC_ALL=C sort expected-places.txt > expected.txt
+          jq -r '.[] | "\(.file)  \(.job)  \(.env.FOLDER)"' copies.json | LC_ALL=C sort > found.txt
           if diff expected.txt found.txt; then
             echo "ok  $(wc -l < found.txt | tr -d ' ') copies, in the expected places"
           else

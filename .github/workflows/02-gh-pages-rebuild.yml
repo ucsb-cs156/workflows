@@ -427,9 +427,44 @@ jobs:
         cache-dependency-path: frontend/package-lock.json
     - run: npm ci
       working-directory: ./frontend
-    - run: npm run coverage
+    - id: frontend-tests
+      run: npm run coverage
       continue-on-error: true
       working-directory: ./frontend
+    # For the index page of the site, which marks the coverage link with a check or a
+    # cross (ucsb-cs156/workflows#85; docs-index/index.md says how the page reads
+    # the file).  The file goes into the report's folder, so it is published
+    # together with the report and replaces the result of the previous run.
+    # It is written whenever the job was not cancelled, also when the frontend tests did not
+    # run because an earlier step failed: the folder that is published then holds
+    # the result alone, which takes an older report, and its older check, off the
+    # site.  "written" is true when the report is there and is what its name says.
+    # The "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together.
+    - name: Record whether the frontend tests passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.frontend-tests.outcome }}
+        FOLDER: frontend/coverage
+        REPORT: index.html
+        MARKER: Code coverage report for
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
     - name: Upload jest coverage report to Artifacts
       if: always() # always upload artifacts, even if tests fail
       uses: actions/upload-artifact@v7
@@ -910,10 +945,46 @@ jobs:
     - run: npm ci
       working-directory: ./frontend
 
-    - run: npm run coverage
+    - id: frontend-tests
+      run: npm run coverage
       continue-on-error: true
       working-directory: ./frontend
-      
+
+    # For the index page of the site, which marks the coverage link with a check or a
+    # cross (ucsb-cs156/workflows#85; docs-index/index.md says how the page reads
+    # the file).  The file goes into the report's folder, so it is published
+    # together with the report and replaces the result of the previous run.
+    # It is written whenever the job was not cancelled, also when the frontend tests did not
+    # run because an earlier step failed: the folder that is published then holds
+    # the result alone, which takes an older report, and its older check, off the
+    # site.  "written" is true when the report is there and is what its name says.
+    # The "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together.
+    - name: Record whether the frontend tests passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.frontend-tests.outcome }}
+        FOLDER: frontend/coverage
+        REPORT: index.html
+        MARKER: Code coverage report for
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
+
     - name: Upload to artifacts
       uses: actions/upload-artifact@v7
       with:
