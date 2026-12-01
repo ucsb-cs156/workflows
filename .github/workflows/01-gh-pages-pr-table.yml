@@ -48,10 +48,10 @@ on:
         type: string
         default: main
       PRUNE_CLOSED_PRS:
-        description: "What to do with the prs/<number> folders of closed pull requests on gh-pages. off: nothing. dry-run: list in the job summary what would be removed. on: remove them."
+        description: "What to do with the prs/<number> folders of closed pull requests on gh-pages. on (the default): remove them. dry-run: list in the job summary what would be removed. off: nothing."
         required: false
         type: string
-        default: dry-run
+        default: "on" # in quotes: a bare on is the YAML word for true
       PRUNE_GRACE_DAYS:
         description: Keep the folder of a closed pull request for this many days after it was closed or merged.
         required: false
