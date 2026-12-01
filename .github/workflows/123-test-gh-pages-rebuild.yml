@@ -87,6 +87,8 @@ jobs:
           echo "old pitest report" > pitest/index.html
           echo "report of a PR that was closed long ago" > prs/99999/javadoc/index.html
           if [ -n "${PR}" ]; then
+            mkdir -p "prs/${PR}/stryker"
+            echo "old stryker report of the PR" > "prs/${PR}/stryker/mutation.html"
             mkdir -p "prs/${PR}/chromatic"
             echo "<meta http-equiv=refresh content=0;url=https://example.com/old-storybook-of-the-pr>" > "prs/${PR}/chromatic/index.html"
             echo "<meta http-equiv=refresh content=0;url=https://example.com/old-build-of-the-pr>" > "prs/${PR}/chromatic/build.html"
@@ -124,7 +126,17 @@ jobs:
           page main/history/stryker-incremental-main.json
           page pr/a-javadoc/index.html
           page pr/e-coverage/index.html
-          page pr/f-stryker/mutation.html
+          # result <file> <passed|failed> <true|false>: the file that says how a
+          # Stryker run ended, as part 1 writes it (ucsb-cs156/workflows#77)
+          result() {
+            mkdir -p "$(dirname "$1")"
+            printf -- '---\nreport_result: %s\nreport_written: %s\n---\n{"result": "%s", "report_written": %s, "run": "%s"}\n' \
+              "$2" "$3" "$2" "$3" "${MARK}" > "$1"
+          }
+          # main: Stryker passed, and wrote a report
+          result main/f-stryker/report-result.json passed true
+          # the PR: Stryker failed before it wrote a report
+          result pr/f-stryker/report-result.json failed false
 
       # The artifact names and shapes below are those of 02-gh-pages-rebuild.yml.
       - uses: actions/upload-artifact@v7
@@ -150,7 +162,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: f-stryker
-          path: main/f-stryker/mutation.html # a single file, as in part 1
+          path: | # the two files by name, as in part 1
+            main/f-stryker/mutation.html
+            main/f-stryker/report-result.json
           overwrite: true
       - uses: actions/upload-artifact@v7
         with:
@@ -178,7 +192,9 @@ jobs:
         if: ${{ needs.setup.outputs.pr != '' }}
         with:
           name: prs-${{ needs.setup.outputs.pr }}-f-stryker
-          path: pr/f-stryker/mutation.html
+          path: | # as in part 1; there is no mutation.html, so the artifact holds one file
+            pr/f-stryker/mutation.html
+            pr/f-stryker/report-result.json
           overwrite: true
 
   # The two scenarios run one after the other, not side by side: each call of
@@ -272,11 +288,12 @@ jobs:
             new "${s}" coverage/index.html
             new "${s}" coverage/components/Example.jsx.html
             new "${s}" stryker/mutation.html
+            new "${s}" stryker/report-result.json
             new "${s}" storybook-coverage/index.html
 
             # the index page: the docs-index folder of this repository, at the
             # commit under test, with the settings that the page needs
-            for f in index.md _includes/report-cell.html _layouts/default.html; do
+            for f in index.md _includes/report-cell.html _includes/main-report-cell.html _includes/result-mark.html _layouts/default.html; do
               if git show "origin/scenario-${s}:${f}" 2>/dev/null | cmp -s - "docs-index/${f}"; then
                 echo "ok  ${s}  published        ${f}"
               else
@@ -298,11 +315,13 @@ jobs:
             gone "${s}" rebuild-artifacts
             gone "${s}" started.txt
 
-            # the PR: three reports were built, the others were not
+            # the PR: two reports were built, Stryker failed before it wrote
+            # one (what is published for it is the file that says so), and the
+            # others were not built
             if [ -n "${PR}" ]; then
               new "${s}" "prs/${PR}/javadoc/index.html"
               new "${s}" "prs/${PR}/coverage/index.html"
-              new "${s}" "prs/${PR}/stryker/mutation.html"
+              new "${s}" "prs/${PR}/stryker/report-result.json"
               gone "${s}" "prs/${PR}/jacoco"
               gone "${s}" "prs/${PR}/pitest"
               gone "${s}" "prs/${PR}/storybook-coverage"
@@ -317,6 +336,14 @@ jobs:
           if [ -n "${PR2}" ]; then
             old a "prs/${PR2}/chromatic/index.html"
             gone b "prs/${PR2}/chromatic"
+          fi
+
+          # the PR's older Stryker report: without the reset it stays where it
+          # is (the index page does not link to it, because the result says that
+          # the latest run wrote none); with the reset it goes
+          if [ -n "${PR}" ]; then
+            old a "prs/${PR}/stryker/mutation.html"
+            gone b "prs/${PR}/stryker/mutation.html"
           fi
 
           # scenario a, no reset: whatever this run did not build stays

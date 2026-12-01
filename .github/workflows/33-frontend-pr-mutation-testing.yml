@@ -122,9 +122,38 @@ jobs:
                 echo "${files}" | tr ',' '\n' | sed 's/^/- /'
               } >> "$GITHUB_STEP_SUMMARY"
               echo "Running Stryker on: ${files}"
+              echo "ran=true" >> "$GITHUB_OUTPUT" # for the step below: Stryker was started
               npx stryker run --mutate "${files}"
             fi
         working-directory: ./frontend
+      # For the index page of the site, which marks the Stryker link with a check
+      # or a cross (ucsb-cs156/workflows#77).  The file goes into the report's
+      # folder, so it is published together with the report, and it replaces the
+      # result of the previous run.  Jekyll reads the lines between the dashes; the
+      # line below them is what the published file contains.  Nothing is written
+      # when Stryker did not run, or when the run was cancelled (a newer push, or
+      # the time limit): the cell then says "N/A", as it does while a run is going.
+      # The same step is in 34-frontend-main-mutation-testing.yml and, twice, in
+      # 02-gh-pages-rebuild.yml.  Change them together.
+      - name: Record whether Stryker passed, for the index page
+        if: ${{ !cancelled() && steps.changed-files.outputs.ran == 'true' && (steps.changed-files.outcome == 'success' || steps.changed-files.outcome == 'failure') }}
+        env:
+          OUTCOME: ${{ steps.changed-files.outcome }}
+          COMMIT: ${{ github.event.pull_request.head.sha }} # empty when this is not a pull request
+        run: |
+          folder=frontend/reports/mutation
+          mkdir -p "${folder}"
+          commit="${COMMIT:-$(git rev-parse HEAD)}"
+          if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+          if [ -f "${folder}/mutation.html" ]; then written=true; else written=false; fi
+          {
+            echo "---"
+            echo "report_result: ${result}"
+            echo "report_written: ${written}"
+            echo "---"
+            echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          } > "${folder}/report-result.json"
+          cat "${folder}/report-result.json"
 
       - name: Set path for github pages deploy when there is a PR num
         if: always() # always upload artifacts, even if tests fail

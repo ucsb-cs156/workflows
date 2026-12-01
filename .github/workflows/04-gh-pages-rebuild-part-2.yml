@@ -174,6 +174,7 @@ jobs:
         done
 
         published=0
+        failed_no_report=0
         not_built=0
         kept=0
         no_page=0
@@ -209,7 +210,15 @@ jobs:
               mkdir -p "site/${site_prefix}${folder}"
               cp -r "${src}/." "site/${site_prefix}${folder}/"
               published=$((published + 1))
-              line+=" published |"
+              if [ "$(ls -A "${src}")" = "report-result.json" ]; then
+                # The build failed before it wrote a report, and uploaded only
+                # the file that says so.  It is published, and the index page
+                # shows "N/A" with a cross for it (ucsb-cs156/workflows#77).
+                failed_no_report=$((failed_no_report + 1))
+                line+=" **failed, no report** |"
+              else
+                line+=" published |"
+              fi
             elif [ "${report}" = b-chromatic ]; then
               if keep_chromatic "${site_prefix}"; then
                 kept=$((kept + 1))
@@ -274,6 +283,12 @@ jobs:
             echo "**not built** means that this run has no artifact for that report: its build job failed, timed out or produced no report, or the PR was opened after part 1 started. ${consequence}"
           } >> "${GITHUB_STEP_SUMMARY}"
           echo "::warning title=Reports not built in this run: ${not_built}::Not published, because this run has no artifact for them: ${list}. ${consequence}"
+        fi
+        if [ "${failed_no_report}" -gt 0 ]; then
+          {
+            echo ""
+            echo "**failed, no report** means that the build ran and failed before it wrote a report. What is published for it is the file that says so (\`report-result.json\`), and the index page shows \"N/A ❌\" in that cell."
+          } >> "${GITHUB_STEP_SUMMARY}"
         fi
         if [ "$((kept + no_page))" -gt 0 ]; then
           {

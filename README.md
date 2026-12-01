@@ -18,6 +18,15 @@ Each workflow starts with a comment showing an example invocation.
   commit. `PRUNE_CLOSED_PRS` selects `off`, `dry-run` (the default: only list in the job summary
   what would be removed) or `on`. The work is done by `python/gh_pages_prune.py` (tests in
   `python/test_gh_pages_prune.py`, and `126-test-gh-pages-prune.yml` against scratch branches).
+  The page can also show how the run behind a report ended: a ✅ or a ❌ after the link, or
+  "N/A ❌" when the run failed before it wrote a report. It knows this from a file named
+  `report-result.json` that a workflow puts into the report's folder (for example
+  `prs/<N>/stryker/`), so that it is published by the same commit as the report. The file starts
+  with a short YAML header, `report_result: passed` or `failed` and `report_written: true` or
+  `false`; Jekyll reads the header, and publishes the rest of the file, one line of JSON. A report
+  folder without the file gets no mark. So far the Stryker workflows write it (`33`, `34` and the
+  two Stryker jobs of the rebuild, `02`): a workflow for another report needs the same step, and
+  no change to the page.
 * `02-gh-pages-rebuild.yml` and `04-gh-pages-rebuild-part-2.yml`: rebuild a repo's whole GitHub
   Pages site, started by hand. Part 1 (`02`) builds every report for main and for each open pull
   request and uploads each one as an artifact; it does not write to `gh-pages`. Part 2 (`04`),
@@ -63,7 +72,8 @@ Each workflow starts with a comment showing an example invocation.
   `121-python-unit-tests.yml`).
 * `33-frontend-pr-mutation-testing.yml`: runs Stryker on the frontend source files that a pull
   request changed (JavaScript and TypeScript under `frontend/src/main`, plus the source files of
-  changed tests) and publishes the report to `prs/<N>/stryker/` on the repo's GitHub Pages site.
+  changed tests) and publishes the report to `prs/<N>/stryker/` on the repo's GitHub Pages site,
+  with a `report-result.json` that tells the index page whether the run passed (see `01` above).
   Which files are mutated is decided by `python/stryker_changed_files.py` (tests in
   `python/test_stryker_changed_files.py`).
 * `53-chromatic-main-branch.yml` and `55-chromatic-pr.yml`: run [Chromatic](https://www.chromatic.com/)

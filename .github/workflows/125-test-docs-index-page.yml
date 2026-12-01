@@ -9,11 +9,22 @@ name: "125-test-docs-index-page: the gh-pages index page renders, and its cells 
 # site the way workflow 01 does, renders it with the same Jekyll build that
 # GitHub Pages uses, and checks the tables of the rendered page.
 #
-# The site has three made-up pull requests:
+# The site has four made-up pull requests:
 #
 #   PR 101  touches backend and frontend; all eight reports are published
 #   PR 102  touches the backend only; its three backend reports are published
 #   PR 103  touches backend and frontend; nothing is published yet
+#   PR 104  like 103, but an older Stryker report is still on the branch
+#
+# Some report folders also have a report-result.json, the file that says how
+# the run behind the report ended (ucsb-cs156/workflows#77):
+#
+#   main    jacoco    passed
+#           stryker   failed before it wrote a report (so there is no report)
+#   PR 101  stryker   passed
+#           coverage  failed
+#   PR 103  stryker   failed before it wrote a report
+#   PR 104  stryker   failed before it wrote a report; the older one is not linked
 #
 # When you change what a cell shows, change the checks at the end to match.
 # The rendered page is kept as the artifact "rendered-index-page" of each run.
@@ -44,7 +55,7 @@ jobs:
           repo: ucsb-cs156/proj-example
           owner: ucsb-cs156
           repo_name: proj-example
-          pull_requests: [{"url":"https://github.com/ucsb-cs156/proj-example/pull/101","author":{"login":"alice"},"number":101,"title":"Everything","headRefName":"everything","backend":true,"frontend":true,"frontendSrc":true},{"url":"https://github.com/ucsb-cs156/proj-example/pull/102","author":{"login":"bob"},"number":102,"title":"Backend only","headRefName":"backend-only","backend":true,"frontend":false,"frontendSrc":false},{"url":"https://github.com/ucsb-cs156/proj-example/pull/103","author":{"login":"carol"},"number":103,"title":"Nothing published yet","headRefName":"not-yet","backend":true,"frontend":true,"frontendSrc":true}]
+          pull_requests: [{"url":"https://github.com/ucsb-cs156/proj-example/pull/101","author":{"login":"alice"},"number":101,"title":"Everything","headRefName":"everything","backend":true,"frontend":true,"frontendSrc":true},{"url":"https://github.com/ucsb-cs156/proj-example/pull/102","author":{"login":"bob"},"number":102,"title":"Backend only","headRefName":"backend-only","backend":true,"frontend":false,"frontendSrc":false},{"url":"https://github.com/ucsb-cs156/proj-example/pull/103","author":{"login":"carol"},"number":103,"title":"Nothing published yet","headRefName":"not-yet","backend":true,"frontend":true,"frontendSrc":true},{"url":"https://github.com/ucsb-cs156/proj-example/pull/104","author":{"login":"dave"},"number":104,"title":"An older Stryker report","headRefName":"older-report","backend":true,"frontend":true,"frontendSrc":true}]
           EOF
           # the reports that are on the branch
           for page in \
@@ -59,7 +70,29 @@ jobs:
             mkdir -p "site/prs/102/$(dirname "${page}")"
             echo "report" > "site/prs/102/${page}"
           done
+          # result <folder> <passed|failed> <true|false>: the file that the
+          # workflows write next to a report, as the Stryker workflows write it
+          result() {
+            mkdir -p "site/$1"
+            {
+              echo "---"
+              echo "report_result: $2"
+              echo "report_written: $3"
+              echo "---"
+              echo "{\"result\": \"$2\", \"report_written\": $3, \"commit\": \"0123abc\", \"run\": \"https://github.com/ucsb-cs156/proj-example/actions/runs/1\"}"
+            } > "site/$1/report-result.json"
+          }
+          result jacoco passed true
+          rm site/stryker/mutation.html
+          result stryker failed false
+          result prs/101/stryker passed true
+          result prs/101/coverage failed true
+          result prs/103/stryker failed false
+          mkdir -p site/prs/104/stryker
+          echo "an older report" > site/prs/104/stryker/mutation.html
+          result prs/104/stryker failed false
           tail -n 5 site/_config.yml
+          cat site/prs/101/stryker/report-result.json
 
       - name: Render it the way GitHub Pages does
         uses: actions/jekyll-build-pages@v1
@@ -106,9 +139,30 @@ jobs:
           count 0 '{{'
 
           # one row per pull request in each of the two tables
-          for pr in 101 102 103; do
+          for pr in 101 102 103 104; do
             count 2 "<a href=\"https://github.com/ucsb-cs156/proj-example/pull/${pr}\">PR ${pr}</a>"
           done
+
+          # the marks (ucsb-cs156/workflows#77)
+          passed=' <span role="img" aria-label="passed" title="The run that made this report passed.">✅</span>'
+          failed=' <span role="img" aria-label="failed" title="The run that made this report failed.">❌</span>'
+          no_report='<td title="The latest run failed before it wrote a report.">N/A <span role="img" aria-label="failed">❌</span></td>'
+          # main: a link in every cell, with a mark where the folder has a result
+          has "<td><a href=\"jacoco\">jacoco</a>${passed}</td>"
+          for href in javadoc chromatic chromatic/build.html pitest coverage storybook-coverage; do
+            has "<td><a href=\"${href}\">"
+          done
+          has '<td><a href="pitest">pitest</a></td>'
+          # main's Stryker run failed before it wrote a report: no link to follow
+          count 0 'href="stryker/mutation.html"'
+          # ... and so did those of PR 103 and PR 104
+          count 3 "${no_report}"
+          # PR 101: a check after one link, a cross after another, nothing after the rest
+          has "<td><a href=\"prs/101/stryker/mutation.html\">stryker</a>${passed}</td>"
+          has "<td><a href=\"prs/101/coverage\">coverage</a>${failed}</td>"
+          has '<td><a href="prs/101/jacoco">jacoco</a></td>'
+          count 2 "${passed}</td>"
+          count 1 "${failed}</td>"
 
           # PR 101: a link to each of its eight reports
           for href in javadoc chromatic chromatic/build.html jacoco pitest coverage stryker/mutation.html storybook-coverage; do
@@ -125,10 +179,20 @@ jobs:
           count 0 'href="prs/102/coverage"'
           count 0 '>unchanged<'
 
-          # PR 103: "N/A" in all eight cells, with the reason as the tooltip of
-          # the whole cell, and no link to a report
-          count 8 '<td title="Not available: no report has been published for this PR. The workflow may still be running, or it may have failed.">N/A</td>'
+          # PR 103 and PR 104: "N/A" in seven cells each, with the reason as the
+          # tooltip of the whole cell (the eighth is the Stryker cell, above),
+          # and no link to a report, not even to the older one of PR 104
+          count 14 '<td title="Not available: no report has been published for this PR. The workflow may still be running, or it may have failed.">N/A</td>'
           count 0 'href="prs/103/'
+          count 0 'href="prs/104/'
+
+          # the result file itself is published without its header
+          published=rendered/prs/101/stryker/report-result.json
+          if [ "$(head -c 20 "${published}")" = '{"result": "passed",' ]; then
+            echo "ok  report-result.json is published as plain JSON"
+          else
+            bad "prs/101/stryker/report-result.json should be published without its header, and start with {\"result\": \"passed\","
+          fi
 
           if [ "${failures}" -gt 0 ]; then
             echo "::error::${failures} check(s) failed; the rendered page follows."
