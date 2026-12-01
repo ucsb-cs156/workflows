@@ -38,6 +38,10 @@
 # the stories that the change can affect are captured.  TurboSnap decides from
 # the import graph, so it cannot see a change in a file that no story imports.
 # List such files in EXTERNALS, and use FULL_BUILD when in doubt.
+#
+# When no story is affected, Chromatic makes no build, and the pages that are on
+# the site stay as they are.  If there are none, or they lead nowhere, fallback
+# pages are published instead; see the step "Decide what to publish".
 
 name: "53-chromatic-main-branch: Update chromatic when main branch changes"
 
@@ -106,39 +110,109 @@ jobs:
           # Without this, Chromatic does nothing for a commit whose build has
           # already passed, and a person who ticked "full build" would get no build.
           forceRebuild: ${{ inputs.FULL_BUILD }}
+          # What Chromatic knows at the end of the run, as JSON, for the step
+          # below.  Outside the repository, so that the working tree stays clean.
+          diagnosticsFile: ${{ runner.temp }}/chromatic-diagnostics.json
 
       # When no story is affected by the change, Chromatic makes no build and
       # reports no URLs.  Publishing a redirect to "undefined" would break the
-      # page, so in that case the published page is left as it is.
-      - name: Check whether Chromatic made a build
+      # page, so in that case the published pages are left as they are.
+      #
+      # That is only right when there are pages.  When the site has none for
+      # main (a new repo, or they were removed), or has pages that lead nowhere,
+      # the links in the row for main on the index page would stay dead until
+      # some change affects a story.  For that case this step makes fallback
+      # pages (ucsb-cs156/workflows#78), which forward to
+      #
+      #   index.html   the latest Storybook that Chromatic has for the branch:
+      #                https://<branch>--<app id>.chromatic.com
+      #                (see https://www.chromatic.com/docs/permalinks)
+      #   build.html   the build that Chromatic named in this run, which is the
+      #                build whose results it carried over to this commit
+      #
+      # The app id is taken from the address of that build in the diagnostics
+      # file that Chromatic wrote in this run (.ancestorBuild.webUrl), so it is
+      # the project that CHROMATIC_PROJECT_TOKEN belongs to.  It is
+      # NOT taken from frontend/chromatic.config.json: a repo that was made from
+      # another one (a team's repo, or a repo made from a template) has the file
+      # of that other repo, with that other repo's project in it.
+      - name: Decide what to publish
         id: built
         env:
           STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
           BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
+          CHROMATIC_DIAGNOSTICS: ${{ runner.temp }}/chromatic-diagnostics.json
+          BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           echo "Chromatic build URL: ${BUILD_URL}"
           echo "Storybook URL: ${STORYBOOK_URL}"
-          if [ -z "${STORYBOOK_URL}" ] || [ "${STORYBOOK_URL}" = "undefined" ]; then
-            echo "::notice::Chromatic made no build, because no story is affected by this change. The published redirect page is left as it is."
-            echo "built=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "built=true" >> "$GITHUB_OUTPUT"
+          if [ -n "${STORYBOOK_URL}" ] && [ "${STORYBOOK_URL}" != "undefined" ]; then
+            {
+              echo "publish=true"
+              echo "storybook_url=${STORYBOOK_URL}"
+              echo "build_url=${BUILD_URL}"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
+          # Chromatic made no build.  Does the site have pages for main, and do
+          # both forward to an address at chromatic.com?
+          pages=present
+          for file in index.html build.html; do
+            if ! page=$(gh api -H "Accept: application/vnd.github.raw" \
+                   "repos/${GITHUB_REPOSITORY}/contents/chromatic/${file}?ref=gh-pages" 2>/dev/null); then
+              pages=missing
+            elif ! echo "${page}" | grep -q -E 'url=https://([a-z0-9-]+\.)*chromatic\.com'; then
+              pages="leading nowhere"
+            fi
+          done
+          if [ "${pages}" = present ]; then
+            echo "::notice::Chromatic made no build, because no story is affected by this change. The published redirect pages are left as they are."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # The build whose results Chromatic carried over to this commit.
+          # In the diagnostics file of a skipped build, .ancestorBuild is that
+          # build, with its status and its address.
+          jq '{skip, ancestorBuild}' "${CHROMATIC_DIAGNOSTICS}" || true
+          build_url=$(jq -r '.ancestorBuild.webUrl // empty' "${CHROMATIC_DIAGNOSTICS}" 2>/dev/null || true)
+          if ! echo "${build_url}" | grep -q -E '^https://www\.chromatic\.com/build\?appId=[0-9a-f]+&number=[0-9]+$'; then
+            build_url=""
+          fi
+          if [ -z "${build_url}" ]; then
+            echo "::warning title=No Chromatic pages for main::Chromatic made no build, and the redirect pages for main on the site are ${pages}. Fallback pages could not be made either, because Chromatic's diagnostics file names no ancestor build. The links stay as they are until a change affects a story; to get them now, run this workflow by hand with 'full build' ticked, which captures every story."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          app_id=${build_url#*appId=}
+          app_id=${app_id%%&*}
+          # Chromatic's rule for a branch name in such an address: other
+          # characters become dashes, runs of dashes become one, at most 37 characters.
+          branch=$(printf '%s' "${BRANCH}" | tr -c 'A-Za-z0-9' '-' | tr -s '-' | cut -c1-37)
+          {
+            echo "publish=true"
+            echo "storybook_url=https://${branch}--${app_id}.chromatic.com/"
+            echo "build_url=${build_url}"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice title=Fallback Chromatic pages::Chromatic made no build, and the redirect pages for main on the site were ${pages}. Publishing fallback pages: the latest Storybook of ${BRANCH}, and ${build_url}. The next run in which Chromatic makes a build replaces them."
+
       - name: Build redirect files
-        if: ${{ steps.built.outputs.built == 'true' }}
+        if: ${{ steps.built.outputs.publish == 'true' }}
         working-directory: frontend
         env:
-          STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
-          BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
+          STORYBOOK_URL: ${{ steps.built.outputs.storybook_url }}
+          BUILD_URL: ${{ steps.built.outputs.build_url }}
         run: | # Create redirect files that send the browser to the storybook online
           mkdir -p chromatic_static
           echo "<meta http-equiv=refresh content=0;url=${STORYBOOK_URL}>" > chromatic_static/index.html
           echo "<meta http-equiv=refresh content=0;url=${BUILD_URL}>" > chromatic_static/build.html
+          cat chromatic_static/index.html chromatic_static/build.html
 
       # No `always()` here: when the steps above fail there is nothing to publish.
       - name: Deploy 🚀
-        if: ${{ steps.built.outputs.built == 'true' }}
+        if: ${{ steps.built.outputs.publish == 'true' }}
         uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
         with:
           action: JamesIves/github-pages-deploy-action@v4

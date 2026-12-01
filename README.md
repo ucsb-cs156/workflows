@@ -84,6 +84,13 @@ Each workflow starts with a comment showing an example invocation.
   can affect are captured. The caller can pass `FULL_BUILD: true` (usually from a checkbox on its
   manual-run form) to capture every story, and `EXTERNALS`, a list of globs for files that no
   story imports but that change how stories render (default `frontend/public/**`).
+  When no story is affected, Chromatic makes no build, and the published pages are left as they
+  are. If the site then has no pages for main, or pages that lead nowhere, `53` publishes fallback
+  pages: one forwards to the latest Storybook that Chromatic has for the branch
+  (`https://<branch>--<app id>.chromatic.com`), the other to the build whose results Chromatic
+  carried over. The app id comes from the diagnostics file that Chromatic writes in the run, not from
+  `frontend/chromatic.config.json`, because a repo that was made from another one has that other
+  repo's file.
   These replace the local copies of the two workflows that each project repo used to carry.
 * `110-release-autograder.yml`: builds the Gradescope `<assignment>-Autograder-<tag>.zip` of an
   autograder repository (jpa00, jpa01, jpa02, jpa03, team01, team02, ...) and attaches it to the
