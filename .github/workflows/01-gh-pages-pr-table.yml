@@ -81,7 +81,7 @@ jobs:
       with:
         fetch-depth: 1
 
-    # Workflow 04 has the same step, without the python folder.
+    # Workflow 04 has the same step.
     - name: Get the index page and the scripts from ucsb-cs156/workflows
       uses: actions/checkout@v7
       with:
@@ -124,6 +124,19 @@ jobs:
                 frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/"))),
                 frontendSrc: (($paths | length) >= 100 or any($paths[]; startswith("frontend/src/")))
               } ]')
+          # The workflows that run on pushes to main, for the section "Status of main"
+          # (ucsb-cs156/workflows#93): read from main itself, whichever commit this run
+          # checked out (for a pull request, it is the pull request's).  If main cannot
+          # be read, the page lists none.  Keep this identical in workflows 01 and 04.
+          MAIN_WORKFLOWS='[]'
+          MAIN_DIR="${RUNNER_TEMP}/main-workflows"
+          mkdir -p "${MAIN_DIR}"
+          if git fetch -q --depth 1 origin main && git archive FETCH_HEAD .github/workflows | tar -x -C "${MAIN_DIR}"; then
+            MAIN_WORKFLOWS=$(python3 .ucsb-cs156-workflows/python/main_workflows.py "${MAIN_DIR}/.github/workflows") || MAIN_WORKFLOWS='[]'
+          else
+            echo "::warning::Could not read the workflows of main; the index page will list none."
+          fi
+          echo "Workflows that run on pushes to main: $(echo "${MAIN_WORKFLOWS}" | jq -r 'map(.file) | join(" ")')"
           mkdir -p site
           cp -r "${DOCS_INDEX_DIR}"/* site
           {
@@ -131,6 +144,7 @@ jobs:
             echo "owner: ${OWNER}"
             echo "repo_name: ${REPOSITORY}"
             echo "pull_requests: ${PULL_REQUESTS}"
+            echo "main_workflows: ${MAIN_WORKFLOWS}"
           } >> site/_config.yml
 
     - name: Deploy 🚀

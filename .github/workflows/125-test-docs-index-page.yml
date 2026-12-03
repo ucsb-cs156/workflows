@@ -26,6 +26,9 @@ name: "125-test-docs-index-page: the gh-pages index page renders, and its cells 
 #   PR 103  stryker   failed before it wrote a report
 #   PR 104  stryker   failed before it wrote a report; the older one is not linked
 #
+# Two made-up workflows run on pushes to main (main_workflows, ucsb-cs156/workflows#93);
+# the name of the second has an & in it, which must reach the page escaped.
+#
 # When you change what a cell shows, change the checks at the end to match.
 # The rendered page is kept as the artifact "rendered-index-page" of each run.
 
@@ -56,6 +59,7 @@ jobs:
           owner: ucsb-cs156
           repo_name: proj-example
           pull_requests: [{"url":"https://github.com/ucsb-cs156/proj-example/pull/101","author":{"login":"alice"},"number":101,"title":"Everything","headRefName":"everything","backend":true,"frontend":true,"frontendSrc":true},{"url":"https://github.com/ucsb-cs156/proj-example/pull/102","author":{"login":"bob"},"number":102,"title":"Backend only","headRefName":"backend-only","backend":true,"frontend":false,"frontendSrc":false},{"url":"https://github.com/ucsb-cs156/proj-example/pull/103","author":{"login":"carol"},"number":103,"title":"Nothing published yet","headRefName":"not-yet","backend":true,"frontend":true,"frontendSrc":true},{"url":"https://github.com/ucsb-cs156/proj-example/pull/104","author":{"login":"dave"},"number":104,"title":"An older Stryker report","headRefName":"older-report","backend":true,"frontend":true,"frontendSrc":true}]
+          main_workflows: [{"file":"01-gh-pages-pr-table.yml","name":"01-gh-pages-pr-table: Rebuild table of PRs"},{"file":"34-frontend-main-mutation-testing.yml","name":"34: Stryker & friends"}]
           EOF
           # the reports that are on the branch
           for page in \
@@ -135,12 +139,30 @@ jobs:
           has 'text-align: center;'
           has 'padding: 2px;'
           # when the page was published, in Pacific time (ucsb-cs156/workflows#92)
-          published_re='<p>Published (Mon|Tue|Wed|Thu|Fri|Sat|Sun) [0-9]{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) 20[0-9]{2}, [0-9]{2}:[0-9]{2} (PST|PDT)\.</p>'
+          published_re='<p>Published (Mon|Tue|Wed|Thu|Fri|Sat|Sun) [0-9]{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) 20[0-9]{2}, [0-9]{2}:[0-9]{2} (PST|PDT)\.'
           if grep -qE -- "${published_re}" "${page}"; then
             echo "ok  has   $(grep -oE -- "${published_re}" "${page}")"
           else
-            bad "The page should say when it was published, in Pacific time, like <p>Published Wed 2 Dec 2026, 17:56 PST.</p>; it has: $(grep -o 'Published[^<]*' "${page}" || echo nothing)"
+            bad "The page should say when it was published, in Pacific time, like <p>Published Wed 2 Dec 2026, 17:56 PST. ...; it has: $(grep -o 'Published[^<]*' "${page}" || echo nothing)"
           fi
+          has 'The badges on this page are live; everything else is as of that time.</p>'
+
+          # Status of main (ucsb-cs156/workflows#93): four badges from shields.io ...
+          gh=https://github.com/ucsb-cs156/proj-example
+          shields=https://img.shields.io/github
+          has '<h2 id="status-of-main">Status of main</h2>'
+          has "<a href=\"${gh}/commits/main\"><img alt=\"Checks of the newest commit on main\" src=\"${shields}/check-runs/ucsb-cs156/proj-example/main?label=main\" /></a>"
+          has "<a href=\"${gh}/commits/main\"><img alt=\"Last commit to main\" src=\"${shields}/last-commit/ucsb-cs156/proj-example/main\" /></a>"
+          has "<a href=\"${gh}/pulls\"><img alt=\"Number of open pull requests\" src=\"${shields}/issues-pr/ucsb-cs156/proj-example?label=open%20PRs\" /></a>"
+          has "<a href=\"${gh}/graphs/commit-activity\"><img alt=\"Commits per week\" src=\"${shields}/commit-activity/w/ucsb-cs156/proj-example?label=commits\" /></a>"
+          # checks-status does not see GitHub Actions, so it must not come back
+          count 0 'checks-status'
+          # ... and GitHub's badge for each workflow that runs on pushes to main
+          has '<summary>Last run of each workflow on main (2)</summary>'
+          has "<li><a href=\"${gh}/actions/workflows/01-gh-pages-pr-table.yml?query=branch%3Amain+event%3Apush\"><img alt=\"Last run of 01-gh-pages-pr-table: Rebuild table of PRs on main\" src=\"${gh}/actions/workflows/01-gh-pages-pr-table.yml/badge.svg?branch=main&amp;event=push\" /></a></li>"
+          has "<li><a href=\"${gh}/actions/workflows/34-frontend-main-mutation-testing.yml?query=branch%3Amain+event%3Apush\"><img alt=\"Last run of 34: Stryker &amp; friends on main\" src=\"${gh}/actions/workflows/34-frontend-main-mutation-testing.yml/badge.svg?branch=main&amp;event=push\" /></a></li>"
+          count 2 '/badge.svg?branch=main&amp;event=push'
+
           # no Liquid tag was left unprocessed
           count 0 '{%'
           count 0 '{{'

@@ -17,6 +17,9 @@ table, th, td {
   border-collapse: collapse;
 }
 tbody tr:nth-child(even) {background-color: #f2f2f2;}
+.badges img {vertical-align: middle;}
+ul.badges {list-style: none; padding-left: 0;}
+ul.badges li {margin: 4px 0;}
 </style>
 
 {% comment %}
@@ -24,7 +27,7 @@ tbody tr:nth-child(even) {background-color: #f2f2f2;}
   workflow 01 or 04 to gh-pages within a minute or two (ucsb-cs156/workflows#92).
   Its time zone is the one in _config.yml.
 {% endcomment %}
-<p>Published {{ site.time | date: "%a %-d %b %Y, %H:%M %Z" }}.</p>
+<p>Published {{ site.time | date: "%a %-d %b %Y, %H:%M %Z" }}. The badges on this page are live; everything else is as of that time.</p>
 
 * Source Repo: <https://github.com/{{site.repo}}>
   * gh-pages branch: <https://github.com/{{site.repo}}/tree/gh-pages>
@@ -56,6 +59,41 @@ tbody tr:nth-child(even) {background-color: #f2f2f2;}
     {%- capture report_results -%}{{ report_results }}{{ p.dir }}={{ p.report_result }}{%- if p.report_written == false -%}-no-report{%- endif -%}|{%- endcapture -%}
   {%- endif -%}
 {%- endfor %}
+
+## Status of main
+
+{% comment %}
+  Badges, which the reader's browser fetches each time the page is opened
+  (ucsb-cs156/workflows#93).  The first four come from shields.io; check-runs
+  counts the check runs of the newest commit on main, including those of
+  GitHub Actions (github/checks-status does not see those, so it is not used).
+  The list below them has GitHub's own badge for each workflow that runs on
+  pushes to main: workflows 01 and 04 put that list into _config.yml as
+  main_workflows (python/main_workflows.py).
+{% endcomment %}
+{%- assign gh = "https://github.com/" | append: site.repo -%}
+{%- assign shields = "https://img.shields.io/github" %}
+<p class="badges">
+<a href="{{ gh }}/commits/main"><img alt="Checks of the newest commit on main" src="{{ shields }}/check-runs/{{ site.repo }}/main?label=main"></a>
+<a href="{{ gh }}/commits/main"><img alt="Last commit to main" src="{{ shields }}/last-commit/{{ site.repo }}/main"></a>
+<a href="{{ gh }}/pulls"><img alt="Number of open pull requests" src="{{ shields }}/issues-pr/{{ site.repo }}?label=open%20PRs"></a>
+<a href="{{ gh }}/graphs/commit-activity"><img alt="Commits per week" src="{{ shields }}/commit-activity/w/{{ site.repo }}?label=commits"></a>
+</p>
+
+The first badge counts only the checks of the newest commit on main. A workflow
+that did not run for that commit, because the commit did not touch its files,
+is not counted, so the list below shows the last run of each workflow on main.
+
+{% if site.main_workflows.size > 0 -%}
+<details>
+<summary>Last run of each workflow on main ({{ site.main_workflows.size }})</summary>
+<ul class="badges">
+{%- for wf in site.main_workflows %}
+<li><a href="{{ gh }}/actions/workflows/{{ wf.file }}?query=branch%3Amain+event%3Apush"><img alt="Last run of {{ wf.name | escape }} on main" src="{{ gh }}/actions/workflows/{{ wf.file }}/badge.svg?branch=main&amp;event=push"></a></li>
+{%- endfor %}
+</ul>
+</details>
+{%- endif %}
 
 ## Documentation
 
