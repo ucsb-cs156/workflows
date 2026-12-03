@@ -18,7 +18,11 @@ Each workflow starts with a comment showing an example invocation.
   list that opens on a click, GitHub's badge for the last run on main of each workflow that runs
   on pushes to main. Workflows `01` and `04` read that list from the caller's main branch with
   `python/main_workflows.py` (tests in `python/test_main_workflows.py`) and add it to `_config.yml`
-  as `main_workflows`.
+  as `main_workflows`. Above the report tables of the open pull requests, the table "Status of pull
+  requests" has live shields.io badges for each one: its state (draft, open, merged, rejected), the
+  checks of its head commit, how many commits of main its branch does not have, and when it was
+  last updated. For that, the pull request list of `01` and `04` includes `headRefOid` and
+  `isCrossRepository`.
   After publishing the page, `01` also looks at the `prs/<number>/` folders on `gh-pages`, where the
   reports of each pull request are, and removes those whose pull request has been closed for at
   least `PRUNE_GRACE_DAYS` days (default 7), at most `PRUNE_MAX` (default 50) per run, in one
