@@ -14,6 +14,10 @@
 #         description: "Full build: capture every story, not only those affected by recent changes"
 #         type: boolean
 #         default: false
+#       force_rebuild:
+#         description: "Force rebuild: build again even if Chromatic has already built this commit (can capture every story)"
+#         type: boolean
+#         default: false
 #   push:
 #     branches: [ main ]
 #     paths:
@@ -27,6 +31,7 @@
 #     with:
 #       # false for pushes; the value of the checkbox for manual runs
 #       FULL_BUILD: ${{ inputs.full_build || false }}
+#       FORCE_REBUILD: ${{ inputs.force_rebuild || false }}
 #       # Optional.  One glob per line, relative to the root of the repository.
 #       # This list replaces the default, which is frontend/public/**
 #       EXTERNALS: |
@@ -38,6 +43,10 @@
 # the stories that the change can affect are captured.  TurboSnap decides from
 # the import graph, so it cannot see a change in a file that no story imports.
 # List such files in EXTERNALS, and use FULL_BUILD when in doubt.
+#
+# FORCE_REBUILD makes Chromatic build a commit again that it has already built;
+# without it, Chromatic does nothing for a commit whose build has passed.
+# FULL_BUILD does that too, and also captures every story.
 #
 # When no story is affected, Chromatic makes no build, and the pages that are on
 # the site stay as they are.  If there are none, or they lead nowhere, fallback
@@ -57,6 +66,11 @@ on:
         default: 30
       FULL_BUILD:
         description: Capture every story on this run, instead of only the stories affected by the change
+        required: false
+        type: boolean
+        default: false
+      FORCE_REBUILD:
+        description: Build again even if Chromatic has already built this commit (Chromatic's forceRebuild). TurboSnap stays on, but Chromatic turns it off for a rebuild of a commit it has built, so this can capture every story.
         required: false
         type: boolean
         default: false
@@ -109,7 +123,9 @@ jobs:
           zip: true
           # Without this, Chromatic does nothing for a commit whose build has
           # already passed, and a person who ticked "full build" would get no build.
-          forceRebuild: ${{ inputs.FULL_BUILD }}
+          # FORCE_REBUILD asks for the rebuild alone, with TurboSnap as above
+          # (ucsb-cs156/workflows#98).
+          forceRebuild: ${{ inputs.FULL_BUILD || inputs.FORCE_REBUILD }}
           # What Chromatic knows at the end of the run, as JSON, for the step
           # below.  Outside the repository, so that the working tree stays clean.
           diagnosticsFile: ${{ runner.temp }}/chromatic-diagnostics.json

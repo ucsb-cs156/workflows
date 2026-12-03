@@ -104,6 +104,10 @@ Each workflow starts with a comment showing an example invocation.
   can affect are captured. The caller can pass `FULL_BUILD: true` (usually from a checkbox on its
   manual-run form) to capture every story, and `EXTERNALS`, a list of globs for files that no
   story imports but that change how stories render (default `frontend/public/**`).
+  `FORCE_REBUILD: true` (from a "Force rebuild" checkbox) makes Chromatic build a commit again
+  that it has already built, with TurboSnap left on; Chromatic turns TurboSnap off for such a
+  rebuild, so it can capture every story. A manual run of `55` publishes to the folder of the open
+  pull request of the branch it was started on; its wrapper grants `pull-requests: read` for that.
   When no story is affected, Chromatic makes no build, and the published pages are left as they
   are. If the site then has no pages for main, or pages that lead nowhere, `53` publishes fallback
   pages: one forwards to the latest Storybook that Chromatic has for the branch
