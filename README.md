@@ -116,6 +116,9 @@ Each workflow starts with a comment showing an example invocation.
   with a `report-result.json` that tells the index page whether the run passed (see `01` above).
   Which files are mutated is decided by `python/stryker_changed_files.py` (tests in
   `python/test_stryker_changed_files.py`).
+* `34-frontend-main-mutation-testing.yml`: runs Stryker on main with `--incremental`, starting from
+  the results of the newest finished run on main (passed or failed), so that a push only re-tests
+  what it changed; publishes the report to `stryker/`.
 * `53-chromatic-main-branch.yml` and `55-chromatic-pr.yml`: run [Chromatic](https://www.chromatic.com/)
   on the Storybook in `frontend/` (for pushes to main, and for each pull request) and publish a
   redirect page to the repo's GitHub Pages site (`chromatic/` for main, `prs/<N>/chromatic/` for
