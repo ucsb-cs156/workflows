@@ -19,15 +19,19 @@ header as report_score.
     stryker   mutation score (killed and timed out / all valid mutants, what
               Stryker's break threshold checks), from the report that
               mutation.html carries inside it.
+    storybook the share of components that have a story, from the "Overall"
+              line of index.html (python/storybook_coverage.py, workflow 37;
+              ucsb-cs156/workflows#114).
 
 The number is a percentage rounded to one decimal, as the reports round it,
 except that a run that fell short of 100% never shows as 100: 99.96% is
 printed as 99.9.  A whole number is printed without the decimal (100, not
-100.0).
+100.0).  Storybook coverage is rounded to a whole number instead (half up,
+and again never up to 100): 87.5% is printed as 88, and 99.6% as 99.
 
 Usage:
 
-    python3 report_score.py <jacoco|pitest|coverage|stryker> <report folder>
+    python3 report_score.py <jacoco|pitest|coverage|stryker|storybook> <report folder>
 
 Prints the number, or nothing when the report is not there, has nothing to
 count, or cannot be read; it exits 0 either way, so that a missing number
@@ -43,15 +47,19 @@ import sys
 from pathlib import Path
 
 
-def percent(covered: int, total: int) -> str | None:
-    """covered/total as a percentage, rounded to one decimal (half up), but below 100 unless it is 100."""
+def percent(covered: int, total: int, decimals: int = 1) -> str | None:
+    """
+    covered/total as a percentage, rounded half up to one decimal (or to a
+    whole number, with decimals=0), but below 100 unless it is 100.
+    """
     if total <= 0 or covered < 0:
         return None
-    tenths = (covered * 2000 + total) // (2 * total)
-    if tenths >= 1000 and covered < total:
-        tenths = 999
-    whole, tenth = divmod(tenths, 10)
-    return str(whole) if tenth == 0 else f"{whole}.{tenth}"
+    scale = 10 ** decimals
+    units = (covered * 200 * scale + total) // (2 * total)
+    if units >= 100 * scale and covered < total:
+        units = 100 * scale - 1
+    whole, fraction = divmod(units, scale)
+    return str(whole) if fraction == 0 else f"{whole}.{fraction:0{decimals}d}"
 
 
 def jacoco(folder: Path) -> str | None:
@@ -104,7 +112,17 @@ def stryker(folder: Path) -> str | None:
     return percent(detected, detected + undetected)
 
 
-KINDS = {"jacoco": jacoco, "pitest": pitest, "coverage": coverage, "stryker": stryker}
+def storybook(folder: Path) -> str | None:
+    page = (folder / "index.html").read_text(encoding="utf-8")
+    match = re.search(r"Overall: (\d+) of (\d+) components have a story", page)
+    if not match:
+        return None
+    covered, total = map(int, match.groups())
+    return percent(covered, total, decimals=0)
+
+
+KINDS = {"jacoco": jacoco, "pitest": pitest, "coverage": coverage, "stryker": stryker,
+         "storybook": storybook}
 
 
 def score(kind: str, folder: Path) -> str | None:

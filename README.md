@@ -106,9 +106,14 @@ Each workflow starts with a comment showing an example invocation.
   mirroring convention), as a table in the job summary of each run, and publishes an HTML copy to
   the repo's GitHub Pages site (`storybook-coverage/` for main, `prs/<N>/storybook-coverage/` for
   PRs; the caller must grant `contents: write`). Workflows `02`/`04` produce and publish the same
-  report when the whole gh-pages site is rebuilt. Report-only by default; pass
-  `FAIL_ON_MISSING_STORIES: true` to make it a failing check once a repo reaches 100%. The work is
-  done by `python/storybook_coverage.py` (tests in `python/test_storybook_coverage.py`, run by
+  report when the whole gh-pages site is rebuilt. Report-only by default; pass `min_coverage`
+  (a percentage from 0 to 100; below 0 counts as 0, above 100 as 100) to make it fail when fewer
+  components than that have a story. The report is published either way.
+  `FAIL_ON_MISSING_STORIES: true` still works and means the same as `min_coverage: 100`. A
+  repo that sets `min_coverage` should pass the same number to `02` as `STORYBOOK_MIN_COVERAGE`,
+  so that a rebuild marks the reports the same way. The run's `report-result.json` gives the index
+  page its ✅ or ❌ and the coverage as a whole percent (#114). The work is done by
+  `python/storybook_coverage.py` (tests in `python/test_storybook_coverage.py`, run by
   `121-python-unit-tests.yml`).
 * `33-frontend-pr-mutation-testing.yml`: runs Stryker on the frontend source files that a pull
   request changed (JavaScript and TypeScript under `frontend/src/main`, plus the source files of

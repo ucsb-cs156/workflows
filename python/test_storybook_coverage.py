@@ -218,6 +218,112 @@ class RenderAndMainTests(unittest.TestCase):
         self.assertIn("Storybook coverage report (main)", page)
         self.assertIn("2 of 3 components have a story", page)
 
+    # --min-coverage (ucsb-cs156/workflows#114).  setUp makes 2 of 3 (66.7%).
+
+    def run_main(self, *extra):
+        """main() with the setUp tree, without a summary; returns (status, stderr)."""
+        env = dict(os.environ)
+        os.environ.pop("FAIL_ON_MISSING_STORIES", None)
+        os.environ.pop("GITHUB_REPOSITORY", None)
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = sc.main(["--src-root", str(self.src), "--no-summary", *extra])
+        finally:
+            os.environ.clear()
+            os.environ.update(env)
+        return rc, err.getvalue()
+
+    def test_min_coverage_below_the_coverage_passes(self):
+        self.assertEqual(self.run_main("--min-coverage", "60")[0], 0)
+
+    def test_min_coverage_above_the_coverage_fails(self):
+        rc, err = self.run_main("--min-coverage", "70")
+        self.assertEqual(rc, 1)
+        self.assertIn("2 of 3 components have a story (66.7%), below the minimum coverage of 70%", err)
+
+    def test_min_coverage_is_compared_exactly(self):
+        # 2 of 3 is 66.666...%: 66.6 passes, 66.7 does not
+        self.assertEqual(self.run_main("--min-coverage", "66.6")[0], 0)
+        self.assertEqual(self.run_main("--min-coverage", "66.7")[0], 1)
+
+    def test_min_coverage_equal_to_the_coverage_passes(self):
+        touch(self.src / "main/components/Foo/Third.jsx")  # 2 of 4: exactly 50%
+        self.assertEqual(self.run_main("--min-coverage", "50")[0], 0)
+        self.assertEqual(self.run_main("--min-coverage", "50.01")[0], 1)
+
+    def test_min_coverage_below_0_counts_as_0(self):
+        rc, err = self.run_main("--min-coverage", "-5")
+        self.assertEqual(rc, 0)
+        self.assertIn("a minimum coverage of -5% counts as 0%", err)
+
+    def test_min_coverage_above_100_counts_as_100(self):
+        rc, err = self.run_main("--min-coverage", "150")
+        self.assertEqual(rc, 1)
+        self.assertIn("a minimum coverage of 150% counts as 100%", err)
+        touch(self.src / "stories/components/Foo/Missing.stories.jsx")
+        self.assertEqual(self.run_main("--min-coverage", "150")[0], 0)
+
+    def test_min_coverage_default_never_fails(self):
+        os.remove(self.src / "stories/pages/HomePage.stories.jsx")
+        os.remove(self.src / "stories/components/Foo/Covered.stories.jsx")  # now 0 of 3
+        self.assertEqual(self.run_main()[0], 0)
+        self.assertEqual(self.run_main("--min-coverage", "0")[0], 0)
+        self.assertEqual(self.run_main("--min-coverage", "1")[0], 1)
+
+    def test_min_coverage_with_no_component_at_all_passes(self):
+        empty = self.src / "empty"
+        empty.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = sc.main(["--src-root", str(empty), "--no-summary", "--min-coverage", "100"])
+        self.assertEqual(rc, 0)
+
+    def test_min_coverage_that_is_not_a_number_is_refused(self):
+        for value in ("abc", "nan", ""):
+            with self.subTest(value=value), self.assertRaises(SystemExit), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                sc.main(["--src-root", str(self.src), "--no-summary", "--min-coverage", value])
+
+    def test_failing_on_the_minimum_still_writes_the_reports(self):
+        out = self.src / "site" / "index.html"
+        summary = self.src / "summary.md"
+        env = dict(os.environ)
+        os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+        try:
+            rc, _ = self.run_main("--html-out", str(out), "--min-coverage", "80")
+        finally:
+            os.environ.clear()
+            os.environ.update(env)
+        self.assertEqual(rc, 1)
+        page = out.read_text()
+        self.assertIn("2 of 3 components have a story (66.7%)", page)
+        self.assertIn('<p class="below">&#x274C; The minimum coverage is 80%, and this is below it, so the check fails.</p>', page)
+
+    def test_reports_say_when_the_minimum_is_met(self):
+        results = sc.analyze(self.src, sc.DEFAULT_DIR_PAIRS)
+        md = sc.render_markdown(results, Path("frontend/src"), min_coverage=62.5)
+        self.assertIn(":white_check_mark: The minimum coverage is 62.5%, and this meets it.", md)
+        page = sc.render_html(results, Path("frontend/src"), min_coverage=62.5)
+        self.assertIn('<p class="ok">&#x2705; The minimum coverage is 62.5%, and this meets it.</p>', page)
+
+    def test_reports_say_when_the_minimum_is_not_met(self):
+        results = sc.analyze(self.src, sc.DEFAULT_DIR_PAIRS)
+        md = sc.render_markdown(results, Path("frontend/src"), min_coverage=80)
+        self.assertIn(":x: The minimum coverage is 80%, and this is below it, so the check fails.", md)
+
+    def test_reports_say_nothing_about_a_minimum_of_0(self):
+        results = sc.analyze(self.src, sc.DEFAULT_DIR_PAIRS)
+        for m in (None, 0, 0.0):
+            with self.subTest(min_coverage=m):
+                self.assertNotIn("minimum", sc.render_markdown(results, Path("frontend/src"), min_coverage=m))
+                self.assertNotIn("minimum", sc.render_html(results, Path("frontend/src"), min_coverage=m))
+
+    def test_fail_on_missing_and_min_coverage_together(self):
+        rc, err = self.run_main("--fail-on-missing", "--min-coverage", "90")
+        self.assertEqual(rc, 1)
+        self.assertIn("fail-on-missing is enabled", err)
+        self.assertIn("below the minimum coverage of 90%", err)
+
     def test_github_step_summary_is_written(self):
         summary = self.src / "summary.md"
         env = dict(os.environ)
