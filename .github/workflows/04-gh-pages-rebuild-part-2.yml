@@ -183,7 +183,31 @@ jobs:
 
     # No name and no run-id: every artifact of THIS workflow run, which is the
     # one that part 1 uploaded to.  No search for an earlier run is involved.
+    # GitHub can list the marker, uploaded a moment ago, before it can serve it
+    # ("Unable to download artifact(s): No artifacts found for ID"), so a failed
+    # download is tried again after a pause, twice (ucsb-cs156/workflows#108).
+    # Each try downloads everything again, over what an earlier try left.
     - name: Download every artifact of this run
+      id: download
+      continue-on-error: true
+      uses: actions/download-artifact@v8
+      with:
+        path: rebuild-artifacts
+    - name: Wait before downloading again
+      if: ${{ steps.download.outcome == 'failure' }}
+      run: sleep 20
+    - name: Download every artifact of this run (second try)
+      id: download-again
+      if: ${{ steps.download.outcome == 'failure' }}
+      continue-on-error: true
+      uses: actions/download-artifact@v8
+      with:
+        path: rebuild-artifacts
+    - name: Wait longer before the last try
+      if: ${{ steps.download-again.outcome == 'failure' }}
+      run: sleep 60
+    - name: Download every artifact of this run (last try)
+      if: ${{ steps.download-again.outcome == 'failure' }}
       uses: actions/download-artifact@v8
       with:
         path: rebuild-artifacts
