@@ -201,9 +201,25 @@ jobs:
           has "<td><a href=\"${gh}/compare/everything...main\"><img alt=\"Commits on main that PR 101 does not have\" src=\"${shields}/commits-difference/ucsb-cs156/proj-example?base=everything&amp;head=main&amp;label=\" /></a></td>"
           # a slash in the branch: as it is in the path, encoded in the query
           has "<td><a href=\"${gh}/compare/bob/backend-only...main\"><img alt=\"Commits on main that PR 102 does not have\" src=\"${shields}/commits-difference/ucsb-cs156/proj-example?base=bob%2Fbackend-only&amp;head=main&amp;label=\" /></a></td>"
-          # PR 104 comes from a fork: no badge, a hyphen with the reason
-          has '<td title="The branch of this PR is in a fork, so this page cannot compare it with main.">-</td>'
-          count 3 '/commits-difference/'
+          # Beyond main (ucsb-cs156/workflows#112): the same, the other way round
+          has "<th>Behind main</th>"
+          has "<th>Beyond main</th>"
+          has "<td><a href=\"${gh}/compare/main...everything\"><img alt=\"Commits in PR 101 (everything) that main does not have\" src=\"${shields}/commits-difference/ucsb-cs156/proj-example?base=main&amp;head=everything&amp;label=\" /></a></td>"
+          has "<td><a href=\"${gh}/compare/main...bob/backend-only\"><img alt=\"Commits in PR 102 (bob/backend-only) that main does not have\" src=\"${shields}/commits-difference/ucsb-cs156/proj-example?base=main&amp;head=bob%2Fbackend-only&amp;label=\" /></a></td>"
+          # Beyond main is right after Behind main, in the heading and in each row
+          if grep -A1 -F '<th>Behind main</th>' "${page}" | grep -qF '<th>Beyond main</th>'; then
+            echo "ok  Beyond main is the column after Behind main"
+          else
+            bad "Beyond main should be the column right after Behind main"
+          fi
+          if grep -A1 -F 'alt="Commits on main that PR 103 does not have"' "${page}" | grep -qF 'alt="Commits in PR 103 (not-yet) that main does not have"'; then
+            echo "ok  in each row, Beyond main is after Behind main"
+          else
+            bad "In the row of PR 103, Beyond main should come right after Behind main"
+          fi
+          # PR 104 comes from a fork: no badges, a hyphen with the reason in both columns
+          count 2 '<td title="The branch of this PR is in a fork, so this page cannot compare it with main.">-</td>'
+          count 6 '/commits-difference/'
           has '<td>Nothing published yet &amp; more</td>'
 
           # the marks (ucsb-cs156/workflows#77)
