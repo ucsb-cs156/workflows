@@ -33,6 +33,10 @@ name: "125-test-docs-index-page: the gh-pages index page renders, and its cells 
 # Two made-up workflows run on pushes to main (main_workflows, ucsb-cs156/workflows#93);
 # the name of the second has an & in it, which must reach the page escaped.
 #
+# Two made-up pull requests were closed recently (closed_pull_requests,
+# ucsb-cs156/workflows#95): PR 90, whose jacoco and Stryker reports are still on
+# the site (Stryker passed), and PR 9, whose folder has been removed.
+#
 # When you change what a cell shows, change the checks at the end to match.
 # The rendered page is kept as the artifact "rendered-index-page" of each run.
 
@@ -64,6 +68,8 @@ jobs:
           repo_name: proj-example
           pull_requests: [{"url":"https://github.com/ucsb-cs156/proj-example/pull/101","author":{"login":"alice"},"number":101,"title":"Everything","headRefName":"everything","headRefOid":"1111111111111111111111111111111111111111","isCrossRepository":false,"backend":true,"frontend":true,"frontendSrc":true},{"url":"https://github.com/ucsb-cs156/proj-example/pull/102","author":{"login":"bob"},"number":102,"title":"Backend only","headRefName":"bob/backend-only","headRefOid":"2222222222222222222222222222222222222222","isCrossRepository":false,"backend":true,"frontend":false,"frontendSrc":false},{"url":"https://github.com/ucsb-cs156/proj-example/pull/103","author":{"login":"carol"},"number":103,"title":"Nothing published yet & more","headRefName":"not-yet","headRefOid":"3333333333333333333333333333333333333333","isCrossRepository":false,"backend":true,"frontend":true,"frontendSrc":true},{"url":"https://github.com/ucsb-cs156/proj-example/pull/104","author":{"login":"dave"},"number":104,"title":"An older Stryker report","headRefName":"older-report","headRefOid":"4444444444444444444444444444444444444444","isCrossRepository":true,"backend":true,"frontend":true,"frontendSrc":true}]
           main_workflows: [{"file":"01-gh-pages-pr-table.yml","name":"01-gh-pages-pr-table: Rebuild table of PRs"},{"file":"34-frontend-main-mutation-testing.yml","name":"34: Stryker & friends"}]
+          closed_pull_requests: [{"url":"https://github.com/ucsb-cs156/proj-example/pull/90","author":{"login":"erin"},"number":90,"title":"Merged last week","state":"MERGED","closedAt":"2026-11-30T20:08:37Z"},{"url":"https://github.com/ucsb-cs156/proj-example/pull/9","author":{"login":"frank"},"number":9,"title":"Its reports are gone","state":"CLOSED","closedAt":"2026-11-29T10:00:00Z"}]
+          closed_pull_requests_days: 7
           EOF
           # the reports that are on the branch
           for page in \
@@ -99,6 +105,12 @@ jobs:
           mkdir -p site/prs/104/stryker
           echo "an older report" > site/prs/104/stryker/mutation.html
           result prs/104/stryker failed false
+          # PR 90 is closed; two of its reports are still there
+          for page in jacoco/index.html stryker/mutation.html; do
+            mkdir -p "site/prs/90/$(dirname "${page}")"
+            echo "report" > "site/prs/90/${page}"
+          done
+          result prs/90/stryker passed true
           tail -n 5 site/_config.yml
           cat site/prs/101/stryker/report-result.json
 
@@ -211,7 +223,8 @@ jobs:
           has "<td><a href=\"prs/101/stryker/mutation.html\">stryker</a>${passed}</td>"
           has "<td><a href=\"prs/101/coverage\">coverage</a>${failed}</td>"
           has '<td><a href="prs/101/jacoco">jacoco</a></td>'
-          count 2 "${passed}</td>"
+          # (the third check is after the Stryker link of the closed PR 90, below)
+          count 3 "${passed}</td>"
           count 1 "${failed}</td>"
 
           # PR 101: a link to each of its eight reports
@@ -235,6 +248,20 @@ jobs:
           count 14 '<td title="Not available: no report has been published for this PR. The workflow may still be running, or it may have failed.">N/A</td>'
           count 0 'href="prs/103/'
           count 0 'href="prs/104/'
+
+          # Recently Closed Pull Requests (ucsb-cs156/workflows#95): PR 90 with the
+          # reports that are still there, and nothing for PR 9, whose folder is gone
+          has '<h2 id="recently-closed-pull-requests">Recently Closed Pull Requests</h2>'
+          has 'The pull requests closed in the last 7 days whose'
+          has "<td><a href=\"${gh}/pull/90\">PR 90</a></td>"
+          has '<td>Merged last week</td>'
+          has "<td><a href=\"${gh}/pull/90\"><img alt=\"State of PR 90\" src=\"${shields}/pulls/detail/state/ucsb-cs156/proj-example/90?label=\" /></a></td>"
+          # closed at 20:08 UTC on the 30th is Monday the 30th in Pacific time
+          has '<td>Mon 30 Nov 2026</td>'
+          has "<td><a href=\"prs/90/jacoco\">jacoco</a> · <a href=\"prs/90/stryker/mutation.html\">stryker</a>${passed}</td>"
+          count 0 "${gh}/pull/9\""
+          count 0 'Its reports are gone'
+          count 0 'No pull request closed in the last'
 
           # the result file itself is published without its header
           published=rendered/prs/101/stryker/report-result.json
