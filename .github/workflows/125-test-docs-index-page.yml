@@ -25,8 +25,8 @@ name: "125-test-docs-index-page: the gh-pages index page renders, and its cells 
 #
 #   main    jacoco    passed
 #           stryker   failed before it wrote a report (so there is no report)
-#   PR 101  stryker   passed
-#           coverage  failed
+#   PR 101  stryker   passed, score 100
+#           coverage  failed, score 99.5
 #   PR 103  stryker   failed before it wrote a report
 #   PR 104  stryker   failed before it wrote a report; the older one is not linked
 #
@@ -84,23 +84,24 @@ jobs:
             mkdir -p "site/prs/102/$(dirname "${page}")"
             echo "report" > "site/prs/102/${page}"
           done
-          # result <folder> <passed|failed> <true|false>: the file that the
-          # workflows write next to a report, as the Stryker workflows write it
+          # result <folder> <passed|failed> <true|false> [score]: the file that the
+          # workflows write next to a report, as they write it
           result() {
             mkdir -p "site/$1"
             {
               echo "---"
               echo "report_result: $2"
               echo "report_written: $3"
+              if [ -n "${4:-}" ]; then echo "report_score: $4"; fi
               echo "---"
-              echo "{\"result\": \"$2\", \"report_written\": $3, \"commit\": \"0123abc\", \"run\": \"https://github.com/ucsb-cs156/proj-example/actions/runs/1\"}"
+              echo "{\"result\": \"$2\", \"report_written\": $3, \"score\": ${4:-null}, \"commit\": \"0123abc\", \"run\": \"https://github.com/ucsb-cs156/proj-example/actions/runs/1\"}"
             } > "site/$1/report-result.json"
           }
           result jacoco passed true
           rm site/stryker/mutation.html
           result stryker failed false
-          result prs/101/stryker passed true
-          result prs/101/coverage failed true
+          result prs/101/stryker passed true 100
+          result prs/101/coverage failed true 99.5
           result prs/103/stryker failed false
           mkdir -p site/prs/104/stryker
           echo "an older report" > site/prs/104/stryker/mutation.html
@@ -219,9 +220,13 @@ jobs:
           count 0 'href="stryker/mutation.html"'
           # ... and so did those of PR 103 and PR 104
           count 3 "${no_report}"
-          # PR 101: a check after one link, a cross after another, nothing after the rest
-          has "<td><a href=\"prs/101/stryker/mutation.html\">stryker</a>${passed}</td>"
-          has "<td><a href=\"prs/101/coverage\">coverage</a>${failed}</td>"
+          # PR 101: a check after one link, a cross after another, nothing after the
+          # rest; and before each mark, the report's score (ucsb-cs156/workflows#96)
+          score() { echo " <span class=\"score\" title=\"The main number of this report: see the notes at the end of this page.\">$1%</span>"; }
+          has "<td><a href=\"prs/101/stryker/mutation.html\">stryker</a>$(score 100)${passed}</td>"
+          has "<td><a href=\"prs/101/coverage\">coverage</a>$(score 99.5)${failed}</td>"
+          # no score where the result has none
+          count 2 'class="score"'
           has '<td><a href="prs/101/jacoco">jacoco</a></td>'
           # (the third check is after the Stryker link of the closed PR 90, below)
           count 3 "${passed}</td>"
@@ -265,10 +270,10 @@ jobs:
 
           # the result file itself is published without its header
           published=rendered/prs/101/stryker/report-result.json
-          if [ "$(head -c 20 "${published}")" = '{"result": "passed",' ]; then
+          if [ "$(head -c 20 "${published}")" = '{"result": "passed",' ] && jq -e '.score == 100' "${published}" > /dev/null; then
             echo "ok  report-result.json is published as plain JSON"
           else
-            bad "prs/101/stryker/report-result.json should be published without its header, and start with {\"result\": \"passed\","
+            bad "prs/101/stryker/report-result.json should be published without its header, start with {\"result\": \"passed\", and have \"score\": 100"
           fi
 
           if [ "${failures}" -gt 0 ]; then

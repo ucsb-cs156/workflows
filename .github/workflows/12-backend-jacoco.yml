@@ -58,6 +58,19 @@ jobs:
       id: maven
       run: mvn -ntp -B test jacoco:report verify
 
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
     # For the index page of the site, which marks the jacoco link with a check or a
     # cross (ucsb-cs156/workflows#86; docs-index/index.md says how the page reads
     # the file).  The file goes into the report's folder, so it is published
@@ -75,6 +88,7 @@ jobs:
         FOLDER: target/site/jacoco
         REPORT: index.html
         MARKER: jacoco
+        SCORE: jacoco # what report_score.py reads
         COMMIT: ${{ github.event.pull_request.head.sha }} # empty when this is not a pull request
       run: |
         mkdir -p "${FOLDER}"
@@ -85,12 +99,20 @@ jobs:
         else
           written=false
         fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
         {
           echo "---"
           echo "report_result: ${result}"
           echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
           echo "---"
-          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
         } > "${FOLDER}/report-result.json"
         cat "${FOLDER}/report-result.json"
 

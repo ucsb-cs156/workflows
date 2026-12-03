@@ -146,12 +146,19 @@ jobs:
           commit="${COMMIT:-$(git rev-parse HEAD)}"
           if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
           if [ -f "${folder}/mutation.html" ]; then written=true; else written=false; fi
+          # The mutation score, e.g. 99.5 (python/report_score.py,
+          # ucsb-cs156/workflows#96); none when the script or the number is missing.
+          score=""
+          if [ "${written}" = true ] && [ -f .ucsb-cs156-workflows/python/report_score.py ]; then
+            score=$(python3 .ucsb-cs156-workflows/python/report_score.py stryker "${folder}") || score=""
+          fi
           {
             echo "---"
             echo "report_result: ${result}"
             echo "report_written: ${written}"
+            if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
             echo "---"
-            echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+            echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
           } > "${folder}/report-result.json"
           cat "${folder}/report-result.json"
 
