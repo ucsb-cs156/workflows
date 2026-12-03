@@ -13,6 +13,19 @@ Each workflow starts with a comment showing an example invocation.
   GitHub Pages does and checks its tables. To try a changed page on one site before merging, call
   `01` from a branch of that repo with `DOCS_INDEX_REF` set to the branch of this repo.
   The page says when it was published (the time of the GitHub Pages build, in Pacific time).
+  Its section "Status of main" has live badges: from shields.io, the checks of the newest commit
+  on main, the last commit, the number of open pull requests and the commits per week; and, in a
+  list that opens on a click, GitHub's badge for the last run on main of each workflow that runs
+  on pushes to main. Workflows `01` and `04` read that list from the caller's main branch with
+  `python/main_workflows.py` (tests in `python/test_main_workflows.py`) and add it to `_config.yml`
+  as `main_workflows`. Above the report tables of the open pull requests, the table "Status of pull
+  requests" has live shields.io badges for each one: its state (draft, open, merged, rejected), the
+  checks of its head commit, how many commits of main its branch does not have, and when it was
+  last updated. For that, the pull request list of `01` and `04` includes `headRefOid` and
+  `isCrossRepository`. After the open pull requests, "Recently Closed Pull Requests" lists those
+  closed in the last `PRUNE_GRACE_DAYS` days (also an input of `04`, default 7) whose reports are
+  still on the site, with links to those reports; once `01` has removed a pull request's folder,
+  it is no longer listed.
   After publishing the page, `01` also looks at the `prs/<number>/` folders on `gh-pages`, where the
   reports of each pull request are, and removes those whose pull request has been closed for at
   least `PRUNE_GRACE_DAYS` days (default 7), at most `PRUNE_MAX` (default 50) per run, in one
@@ -27,7 +40,13 @@ Each workflow starts with a comment showing an example invocation.
   with a short YAML header, `report_result: passed` or `failed` and `report_written: true` or
   `false`; Jekyll reads the header, and publishes the rest of the file, one line of JSON. A report
   folder without the file gets no mark. A workflow for another report needs the same step, and no
-  change to the page. These write the file:
+  change to the page. The header can also have `report_score:`, the report's main number (for
+  example 99.5), which the page shows before the mark: "stryker 99.5% ❌". The step reads it with
+  `python/report_score.py` (tests in `python/test_report_score.py`): instruction coverage for
+  JaCoCo, mutation coverage for Pitest, statement coverage for frontend coverage, and the mutation
+  score for Stryker, rounded to one decimal but never up to 100. A step just before it checks out
+  the `python` folder of this repo; if that fails, there is no score and nothing else changes.
+  These write the file:
   * Stryker: `33`, `34` and the two Stryker jobs of the rebuild, `02`.
   * Pitest: `13`, `14` and the two Pitest jobs of the rebuild. Here the file is also written when
     Pitest did not run because an earlier step failed, so that an older report, with its older

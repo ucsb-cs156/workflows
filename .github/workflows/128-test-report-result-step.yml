@@ -15,10 +15,13 @@ name: "128-test-report-result-step: the step that tells the index page whether a
 #   1. finds every copy of the step, and fails when two copies differ in "run:"
 #      or "if:", or when a copy is missing from, or new to, the list below;
 #   2. runs the step by itself, outside a workflow, for each case: the run
-#      passed or failed, and it left a report, another page, or nothing.
+#      passed or failed, and it left a report, another page, or nothing; with
+#      the report's score where there is one (ucsb-cs156/workflows#96);
+#   3. does the same, more briefly, for the older form of the step in the
+#      Stryker workflows (33, 34 and the two Stryker jobs of 02).
 #
-# The older form of the step, in the Stryker workflows (33, 34 and the two
-# Stryker jobs of 02), is not covered here.
+# Each copy gets its score from python/report_score.py, which a step just
+# before it checks out (except in 33, which has the scripts already).
 
 on:
   workflow_dispatch:
@@ -30,6 +33,9 @@ on:
       - '.github/workflows/13-backend-incremental-pitest.yml'
       - '.github/workflows/14-backend-pitest.yml'
       - '.github/workflows/32-frontend-coverage.yml'
+      - '.github/workflows/33-frontend-pr-mutation-testing.yml'
+      - '.github/workflows/34-frontend-main-mutation-testing.yml'
+      - 'python/report_score.py'
 
 permissions:
   contents: read
@@ -46,20 +52,31 @@ jobs:
         run: |
           ruby -ryaml -rjson -e '
             copies = []
+            stryker = []
             Dir.glob(".github/workflows/*.yml").sort.each do |file|
               workflow = YAML.load_file(file)
               (workflow["jobs"] || {}).each do |job, definition|
-                (definition["steps"] || []).each do |step|
+                steps = definition["steps"] || []
+                steps.each_with_index do |step, i|
                   next unless step["name"].to_s =~ /\ARecord whether .+ passed, for the index page\z/
-                  next unless (step["env"] || {}).key?("FOLDER")
-                  copies << { "file" => File.basename(file), "job" => job, "name" => step["name"],
-                              "if" => step["if"], "env" => step["env"], "run" => step["run"] }
+                  before = i > 0 ? steps[i - 1]["name"] : nil
+                  scripts = steps[0...i].any? { |s| (s["with"] || {})["repository"] == "ucsb-cs156/workflows" && (s["with"] || {})["sparse-checkout"].to_s.include?("python") }
+                  entry = { "file" => File.basename(file), "job" => job, "name" => step["name"], "if" => step["if"],
+                            "env" => step["env"], "run" => step["run"], "before" => before, "scripts" => scripts }
+                  if (step["env"] || {}).key?("FOLDER")
+                    copies << entry
+                  else
+                    stryker << entry
+                  end
                 end
               end
             end
             File.write("copies.json", JSON.pretty_generate(copies))
+            File.write("stryker-copies.json", JSON.pretty_generate(stryker))
           '
-          jq -r '.[] | "\(.file)  \(.job)  \(.env.FOLDER)"' copies.json
+          jq -r '.[] | "\(.file)  \(.job)  \(.env.FOLDER)  \(.env.SCORE)"' copies.json
+          echo "Stryker:"
+          jq -r '.[] | "\(.file)  \(.job)"' stryker-copies.json
 
       - name: The copies are the ones that are expected, and they do not differ
         run: |
@@ -107,11 +124,45 @@ jobs:
             bad "Every copy must have the same if:, the one that lets it run unless the job was cancelled, so that a run that failed early still writes its result."
           fi
 
-          missing=$(jq -r '.[] | select((.env | has("OUTCOME") and has("FOLDER") and has("REPORT") and has("MARKER")) | not) | "\(.file) \(.job)"' copies.json)
+          missing=$(jq -r '.[] | select((.env | has("OUTCOME") and has("FOLDER") and has("REPORT") and has("MARKER") and has("SCORE")) | not) | "\(.file) \(.job)"' copies.json)
           if [ -z "${missing}" ]; then
-            echo "ok  every copy sets OUTCOME, FOLDER, REPORT and MARKER"
+            echo "ok  every copy sets OUTCOME, FOLDER, REPORT, MARKER and SCORE"
           else
-            bad "These copies do not set OUTCOME, FOLDER, REPORT and MARKER: ${missing}"
+            bad "These copies do not set OUTCOME, FOLDER, REPORT, MARKER and SCORE: ${missing}"
+          fi
+
+          # SCORE says which kind of report report_score.py reads in FOLDER
+          wrong_score=$(jq -r '.[] | select(({"target/site/jacoco": "jacoco", "target/pit-reports": "pitest", "frontend/coverage": "coverage"}[.env.FOLDER]) != .env.SCORE) | "\(.file) \(.job): FOLDER \(.env.FOLDER), SCORE \(.env.SCORE)"' copies.json)
+          if [ -z "${wrong_score}" ]; then
+            echo "ok  every copy's SCORE fits its FOLDER"
+          else
+            bad "SCORE does not fit FOLDER: ${wrong_score}"
+          fi
+
+          # the script is there when the step runs: the step before it checks it out,
+          # or an earlier step of the job did (both copies, and the Stryker ones)
+          no_script=$(jq -rs 'add | .[] | select(.scripts | not) | "\(.file) \(.job)"' copies.json stryker-copies.json)
+          if [ -z "${no_script}" ]; then
+            echo "ok  every copy has python/report_score.py checked out before it"
+          else
+            bad "These jobs do not check out the python folder of ucsb-cs156/workflows before the step, so they show no score: ${no_script}"
+          fi
+
+          cat > expected-stryker.txt <<'EOF'
+          02-gh-pages-rebuild.yml  build-stryker-main
+          02-gh-pages-rebuild.yml  f-build-stryker-for-each-pr
+          33-frontend-pr-mutation-testing.yml  build
+          34-frontend-main-mutation-testing.yml  build
+          EOF
+          if diff <(sed 's/^ *//' expected-stryker.txt) <(jq -r '.[] | "\(.file)  \(.job)"' stryker-copies.json | LC_ALL=C sort); then
+            echo "ok  the Stryker copies are where this test expects them"
+          else
+            bad "The Stryker copies of the step are not where this test expects them (see the diff above)."
+          fi
+          if [ "$(jq '[.[].run] | unique | length' stryker-copies.json)" = "1" ]; then
+            echo "ok  the run: part is the same in every Stryker copy"
+          else
+            bad "The run: part of the Stryker copies differs; it must be the same in all four."
           fi
 
           unset_outcome=$(jq -r '.[] | select(.env.OUTCOME | test("^\\$\\{\\{ steps\\.[a-z_-]+\\.outcome \\}\\}$") | not) | "\(.file) \(.job): \(.env.OUTCOME)"' copies.json)
@@ -131,31 +182,43 @@ jobs:
           work=$(mktemp -d)
           head_commit=$(git rev-parse HEAD)
           failures=0
+          # a pitest report as pitest writes its summary: 2400 of 2405 mutations killed
+          pit_report='<h1>Pit Test Coverage Report</h1>
+          <h3>Project Summary</h3>
+          <table><tbody><tr><td>101</td>
+           <td>99% <div class="coverage_bar"><div class="coverage_complete width-99"></div><div class="coverage_legend">6117/6123</div></div></td>
+           <td>99% <div class="coverage_bar"><div class="coverage_complete width-99"></div><div class="coverage_legend">2400/2405</div></div></td>
+          </tr></tbody></table>'
 
-          # try <label> <outcome> <what is in the folder> <commit or ""> <expected result> <expected written>
+          # try <label> <outcome> <what is in the folder> <commit or ""> <expected result> <expected written> <expected score or "">
           #   what is in the folder: report | other | empty | nothing (no folder at all)
+          #   SCRIPTS_DIR=... before try: where the step looks for report_score.py
           try() {
-            local label=$1 outcome=$2 content=$3 commit=$4 result=$5 written=$6
+            local label=$1 outcome=$2 content=$3 commit=$4 result=$5 written=$6 score=$7
             local folder="${work}/${label}/target/pit-reports"
             case "${content}" in
-              report) mkdir -p "${folder}"; echo "<h1>Pit Test Coverage Report</h1>" > "${folder}/index.html" ;;
+              report) mkdir -p "${folder}"; echo "${pit_report}" > "${folder}/index.html" ;;
               other) mkdir -p "${folder}"; echo "<p>Coverage artifacts were not generated</p>" > "${folder}/index.html" ;;
               empty) mkdir -p "${folder}"; : > "${folder}/index.html" ;;
               nothing) ;;
             esac
-            if ! OUTCOME="${outcome}" FOLDER="${folder}" REPORT=index.html MARKER="Pit Test Coverage Report" \
+            if ! OUTCOME="${outcome}" FOLDER="${folder}" REPORT=index.html MARKER="Pit Test Coverage Report" SCORE=pitest \
                  COMMIT="${commit}" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=ucsb-cs156/proj-example \
-                 GITHUB_RUN_ID=42 bash -e step.sh > "${work}/${label}.out" 2>&1; then
+                 GITHUB_RUN_ID=42 SCRIPTS_DIR="${SCRIPTS_DIR:-${PWD}/python}" bash -e step.sh > "${work}/${label}.out" 2>&1; then
               echo "::error::${label}: the step failed"
               cat "${work}/${label}.out"
               failures=$((failures + 1))
               return
             fi
             local expected_commit=${commit:-${head_commit}}
-            printf -- '---\nreport_result: %s\nreport_written: %s\n---\n{"result": "%s", "report_written": %s, "commit": "%s", "run": "https://github.com/ucsb-cs156/proj-example/actions/runs/42"}\n' \
-              "${result}" "${written}" "${result}" "${written}" "${expected_commit}" > "${work}/${label}.expected"
+            {
+              printf -- '---\nreport_result: %s\nreport_written: %s\n' "${result}" "${written}"
+              if [ -n "${score}" ]; then printf 'report_score: %s\n' "${score}"; fi
+              printf -- '---\n{"result": "%s", "report_written": %s, "score": %s, "commit": "%s", "run": "https://github.com/ucsb-cs156/proj-example/actions/runs/42"}\n' \
+                "${result}" "${written}" "${score:-null}" "${expected_commit}"
+            } > "${work}/${label}.expected"
             if diff "${work}/${label}.expected" "${folder}/report-result.json"; then
-              echo "ok  ${label}: ${result}, report written: ${written}"
+              echo "ok  ${label}: ${result}, report written: ${written}, score: ${score:-none}"
             else
               echo "::error::${label}: report-result.json is not what was expected (see the diff above)"
               failures=$((failures + 1))
@@ -167,16 +230,19 @@ jobs:
             fi
           }
 
-          try passed-with-report        success report  "" passed true
-          try failed-with-report        failure report  "" failed true
-          try failed-without-a-folder   failure nothing "" failed false
-          try failed-with-empty-folder  failure empty   "" failed false
+          try passed-with-report        success report  "" passed true  99.8
+          # a failed run with a report shows by how much it failed
+          try failed-with-report        failure report  "" failed true  99.8
+          try failed-without-a-folder   failure nothing "" failed false ""
+          try failed-with-empty-folder  failure empty   "" failed false ""
           # the tool did not run, because an earlier step of the job failed
-          try skipped-without-a-folder  skipped nothing "" failed false
-          # a page that is not the report does not count as one
-          try passed-with-another-page  success other   "" passed false
+          try skipped-without-a-folder  skipped nothing "" failed false ""
+          # a page that is not the report does not count as one, and has no score
+          try passed-with-another-page  success other   "" passed false ""
           # in a pull request, the commit is the head of the pull request
-          try commit-of-a-pull-request  success report  0123456789abcdef0123456789abcdef01234567 passed true
+          try commit-of-a-pull-request  success report  0123456789abcdef0123456789abcdef01234567 passed true 99.8
+          # the checkout of the script failed: everything as before, without a score
+          SCRIPTS_DIR=/nonexistent try report-without-the-script success report "" passed true ""
 
           # a second run in the same folder replaces the result of the first
           folder="${work}/passed-with-report/target/pit-reports"
@@ -189,6 +255,28 @@ jobs:
             echo "ok  a second run replaces the result"
           else
             echo "::error::a second run should replace report-result.json, not add to it"
+            failures=$((failures + 1))
+          fi
+
+          # The Stryker form of the step, with a report that carries 4 killed and 1
+          # survived mutant (and one ignored, which does not count): 80
+          jq -r '.[0].run' stryker-copies.json > stryker-step.sh
+          stryker_dir="${work}/stryker"
+          mkdir -p "${stryker_dir}/frontend/reports/mutation" "${stryker_dir}/.ucsb-cs156-workflows"
+          ln -s "${PWD}/python" "${stryker_dir}/.ucsb-cs156-workflows/python"
+          report='{"schemaVersion":"1.0","files":{"src/main/a.jsx":{"language":"javascript","source":"<"+"div/>","mutants":[{"id":"1","status":"Killed"},{"id":"2","status":"Killed"},{"id":"3","status":"Survived"},{"id":"4","status":"Killed"},{"id":"5","status":"Killed"},{"id":"6","status":"Ignored"}]}}}'
+          printf '<html><script>\n  const app = document.querySelector("mutation-test-report-app");\n  app.report = %s;\n</script></html>\n' "${report}" \
+            > "${stryker_dir}/frontend/reports/mutation/mutation.html"
+          git_dir="$(git rev-parse --show-toplevel)"
+          if (cd "${stryker_dir}" && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m t &&
+              OUTCOME=failure GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=ucsb-cs156/proj-example GITHUB_RUN_ID=44 \
+              bash -e "${git_dir}/stryker-step.sh" > "${work}/stryker.out" 2>&1) &&
+             [ "$(sed -n 2,4p "${stryker_dir}/frontend/reports/mutation/report-result.json")" = "$(printf 'report_result: failed\nreport_written: true\nreport_score: 80')" ] &&
+             tail -n 1 "${stryker_dir}/frontend/reports/mutation/report-result.json" | jq -e '.score == 80' > /dev/null; then
+            echo "ok  the Stryker form: failed, report written, score 80"
+          else
+            echo "::error::the Stryker form of the step did not write the expected report-result.json"
+            cat "${work}/stryker.out" "${stryker_dir}/frontend/reports/mutation/report-result.json" 2>/dev/null
             failures=$((failures + 1))
           fi
 

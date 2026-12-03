@@ -59,6 +59,11 @@ on:
         required: false
         type: string
         default: main
+      PRUNE_GRACE_DAYS:
+        description: The index page lists the pull requests closed in this many days. Pass the value that the repo passes to workflow 01, if it is not the default; this workflow removes no folders itself.
+        required: false
+        type: number
+        default: 7
 
 env:
   GH_TOKEN: ${{ github.token }}
@@ -80,18 +85,21 @@ jobs:
     # The index page is the docs-index folder of ucsb-cs156/workflows: one copy
     # for every project repo (ucsb-cs156/workflows#62).  A frontend/docs-index
     # folder in the calling repo is no longer read.
-    # Workflow 01 has the same step, and also fetches the python folder.
-    - name: Get the index page from ucsb-cs156/workflows
+    # Workflow 01 has the same step.
+    - name: Get the index page and the scripts from ucsb-cs156/workflows
       uses: actions/checkout@v7
       with:
         repository: ucsb-cs156/workflows
         ref: ${{ inputs.DOCS_INDEX_REF }}
         path: .ucsb-cs156-workflows
-        sparse-checkout: docs-index
+        sparse-checkout: |
+          docs-index
+          python
 
     - name: Compose the index page (docs-index, with the open PRs in _config.yml)
       env:
         DOCS_INDEX_REF: ${{ inputs.DOCS_INDEX_REF }}
+        CLOSED_DAYS: ${{ inputs.PRUNE_GRACE_DAYS }}
       run: |
         DOCS_INDEX_DIR=.ucsb-cs156-workflows/docs-index
         if [ ! -f "${DOCS_INDEX_DIR}/index.md" ]; then
@@ -108,15 +116,42 @@ jobs:
         # reports that need a change under frontend/src (stryker, storybook coverage),
         # which e.g. a dependency update does not have.  gh returns at most
         # 100 files per PR; at that limit we assume that everything is touched.
+        # headRefOid (the head commit) and isCrossRepository (from a fork) are for the
+        # table "Status of pull requests" (ucsb-cs156/workflows#94).
         # Keep this filter identical in workflows 01 and 04.
         # shellcheck disable=SC2016  # $paths below is a jq variable, not a shell one
-        PULL_REQUESTS=$(gh pr list -s open --json url,author,number,title,headRefName,files --jq '
+        PULL_REQUESTS=$(gh pr list -s open --json url,author,number,title,headRefName,headRefOid,isCrossRepository,files --jq '
           [ .[] | (.files | map(.path)) as $paths | {
-              url, author, number, title, headRefName,
+              url, author, number, title, headRefName, headRefOid, isCrossRepository,
               backend:  (($paths | length) >= 100 or any($paths[]; startswith("src/") or . == "pom.xml" or . == "lombok.config")),
               frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/"))),
               frontendSrc: (($paths | length) >= 100 or any($paths[]; startswith("frontend/src/")))
             } ]')
+        # The workflows that run on pushes to main, for the section "Status of main"
+        # (ucsb-cs156/workflows#93): read from main itself, whichever commit this run
+        # checked out (for a pull request, it is the pull request's).  If main cannot
+        # be read, the page lists none.  Keep this identical in workflows 01 and 04.
+        MAIN_WORKFLOWS='[]'
+        MAIN_DIR="${RUNNER_TEMP}/main-workflows"
+        mkdir -p "${MAIN_DIR}"
+        if git fetch -q --depth 1 origin main && git archive FETCH_HEAD .github/workflows | tar -x -C "${MAIN_DIR}"; then
+          MAIN_WORKFLOWS=$(python3 .ucsb-cs156-workflows/python/main_workflows.py "${MAIN_DIR}/.github/workflows") || MAIN_WORKFLOWS='[]'
+        else
+          echo "::warning::Could not read the workflows of main; the index page will list none."
+        fi
+        echo "Workflows that run on pushes to main: $(echo "${MAIN_WORKFLOWS}" | jq -r 'map(.file) | join(" ")')"
+        # The pull requests closed in the last CLOSED_DAYS days, for the section
+        # "Recently Closed Pull Requests" (ucsb-cs156/workflows#95).  The page shows
+        # those whose reports are still on the site; workflow 01 removes the folder of
+        # a pull request CLOSED_DAYS days after it was closed.  If the list cannot be
+        # fetched, the page shows none.  Keep this identical in workflows 01 and 04.
+        CLOSED_SINCE=$(date -u -d "${CLOSED_DAYS} days ago" +%Y-%m-%d)
+        CLOSED_PULL_REQUESTS=$(gh pr list -s closed --search "closed:>=${CLOSED_SINCE}" --limit 200 \
+            --json url,author,number,title,state,closedAt --jq 'sort_by(.closedAt) | reverse') || {
+          echo "::warning::Could not list the pull requests closed since ${CLOSED_SINCE}; the index page will list none."
+          CLOSED_PULL_REQUESTS='[]'
+        }
+        echo "Closed since ${CLOSED_SINCE}: $(echo "${CLOSED_PULL_REQUESTS}" | jq -r 'map(.number) | join(" ")')"
         mkdir -p site
         cp -r "${DOCS_INDEX_DIR}"/* site
         {
@@ -124,6 +159,9 @@ jobs:
           echo "owner: ${OWNER}"
           echo "repo_name: ${REPOSITORY}"
           echo "pull_requests: ${PULL_REQUESTS}"
+          echo "main_workflows: ${MAIN_WORKFLOWS}"
+          echo "closed_pull_requests: ${CLOSED_PULL_REQUESTS}"
+          echo "closed_pull_requests_days: ${CLOSED_DAYS}"
         } >> site/_config.yml
         echo "${PULL_REQUESTS}" | jq -r '.[].number' > "${RUNNER_TEMP}/open-pr-numbers.txt"
         echo "Open PRs: $(tr '\n' ' ' < "${RUNNER_TEMP}/open-pr-numbers.txt")"
