@@ -12,6 +12,7 @@ Each workflow starts with a comment showing an example invocation.
   in a project repo is no longer read. `125-test-docs-index-page.yml` renders the page the way
   GitHub Pages does and checks its tables. To try a changed page on one site before merging, call
   `01` from a branch of that repo with `DOCS_INDEX_REF` set to the branch of this repo.
+  The page says when it was published (the time of the GitHub Pages build, in Pacific time).
   After publishing the page, `01` also looks at the `prs/<number>/` folders on `gh-pages`, where the
   reports of each pull request are, and removes those whose pull request has been closed for at
   least `PRUNE_GRACE_DAYS` days (default 7), at most `PRUNE_MAX` (default 50) per run, in one

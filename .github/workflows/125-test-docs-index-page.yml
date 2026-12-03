@@ -134,6 +134,13 @@ jobs:
           has 'table, th, td {'
           has 'text-align: center;'
           has 'padding: 2px;'
+          # when the page was published, in Pacific time (ucsb-cs156/workflows#92)
+          published_re='<p>Published (Mon|Tue|Wed|Thu|Fri|Sat|Sun) [0-9]{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) 20[0-9]{2}, [0-9]{2}:[0-9]{2} (PST|PDT)\.</p>'
+          if grep -qE -- "${published_re}" "${page}"; then
+            echo "ok  has   $(grep -oE -- "${published_re}" "${page}")"
+          else
+            bad "The page should say when it was published, in Pacific time, like <p>Published Wed 2 Dec 2026, 17:56 PST.</p>; it has: $(grep -o 'Published[^<]*' "${page}" || echo nothing)"
+          fi
           # no Liquid tag was left unprocessed
           count 0 '{%'
           count 0 '{{'
