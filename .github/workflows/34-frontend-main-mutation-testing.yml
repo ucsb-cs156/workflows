@@ -54,6 +54,14 @@ jobs:
         run: |
           mkdir -p frontend/reports
 
+      # The results of the newest finished run on main, so that Stryker only
+      # re-tests what changed since.  Any finished run, not only one that
+      # passed: a run that fell short of the break threshold still uploads
+      # complete results, and in a repo whose main is below the threshold no
+      # run passes, so with the default (success) every run started from
+      # scratch (ucsb-cs156/workflows#105).  "completed" is compared with each
+      # run's status as well as its conclusion, so it matches every finished
+      # run; search_artifacts skips the runs that have no such file.
       - name: Download artifact
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
@@ -63,6 +71,8 @@ jobs:
           branch: main
           name: stryker-incremental-main.json
           path: frontend/reports
+          workflow_conclusion: completed
+          search_artifacts: true
           check_artifacts: true
           if_no_artifact_found: warn
 
