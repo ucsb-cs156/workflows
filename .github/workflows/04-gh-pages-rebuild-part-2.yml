@@ -110,11 +110,13 @@ jobs:
         # reports that need a change under frontend/src (stryker, storybook coverage),
         # which e.g. a dependency update does not have.  gh returns at most
         # 100 files per PR; at that limit we assume that everything is touched.
+        # headRefOid (the head commit) and isCrossRepository (from a fork) are for the
+        # table "Status of pull requests" (ucsb-cs156/workflows#94).
         # Keep this filter identical in workflows 01 and 04.
         # shellcheck disable=SC2016  # $paths below is a jq variable, not a shell one
-        PULL_REQUESTS=$(gh pr list -s open --json url,author,number,title,headRefName,files --jq '
+        PULL_REQUESTS=$(gh pr list -s open --json url,author,number,title,headRefName,headRefOid,isCrossRepository,files --jq '
           [ .[] | (.files | map(.path)) as $paths | {
-              url, author, number, title, headRefName,
+              url, author, number, title, headRefName, headRefOid, isCrossRepository,
               backend:  (($paths | length) >= 100 or any($paths[]; startswith("src/") or . == "pom.xml" or . == "lombok.config")),
               frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/"))),
               frontendSrc: (($paths | length) >= 100 or any($paths[]; startswith("frontend/src/")))

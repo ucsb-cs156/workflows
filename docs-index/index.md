@@ -155,7 +155,55 @@ is not counted, so the list below shows the last run of each workflow on main.
 {% assign build_pages = site.static_files | where: "name", "build.html" | map: "path" | join: "|" %}
 {% assign published_reports = "|" | append: index_pages | append: "|" | append: mutation_pages | append: "|" | append: build_pages | append: "|" %}
 
-In these tables, a hyphen (**-**) means that the pull request does not touch that
+### Status of pull requests
+
+{% comment %}
+  Live badges from shields.io for each open pull request (ucsb-cs156/workflows#94).
+  label= (empty) leaves only the value; the column heading says what it is.
+  Checks is by the head commit (headRefOid), which is the commit of the newest
+  reports, since the page is published again on every push to a pull request.
+  Behind main needs the branch to be in this repository, so a pull request
+  from a fork gets a hyphen there.
+{% endcomment %}
+{%- assign shields = "https://img.shields.io/github" %}
+<table>
+<thead>
+<tr>
+<th>PR</th>
+<th>Title</th>
+<th>Branch</th>
+<th>Author</th>
+<th>State</th>
+<th>Checks</th>
+<th>Behind main</th>
+<th>Updated</th>
+</tr>
+</thead>
+<tbody>
+{% for pr in site.pull_requests %}
+<tr>
+<td><a href="{{pr.url}}">PR {{pr.number}}</a></td>
+<td>{{pr.title | escape}}</td>
+<td>{{pr.headRefName}}</td>
+<td>{{pr.author.login}}</td>
+<td><a href="{{pr.url}}"><img alt="State of PR {{pr.number}}" src="{{ shields }}/pulls/detail/state/{{ site.repo }}/{{ pr.number }}?label="></a></td>
+<td><a href="{{pr.url}}/checks"><img alt="Checks of PR {{pr.number}}" src="{{ shields }}/check-runs/{{ site.repo }}/{{ pr.headRefOid }}?label="></a></td>
+{% if pr.isCrossRepository -%}
+<td title="The branch of this PR is in a fork, so this page cannot compare it with main.">-</td>
+{%- else -%}
+<td><a href="https://github.com/{{ site.repo }}/compare/{{ pr.headRefName | uri_escape }}...main"><img alt="Commits on main that PR {{pr.number}} does not have" src="{{ shields }}/commits-difference/{{ site.repo }}?base={{ pr.headRefName | url_encode }}&amp;head=main&amp;label="></a></td>
+{%- endif %}
+<td><a href="{{pr.url}}"><img alt="Last update of PR {{pr.number}}" src="{{ shields }}/pulls/detail/last-update/{{ site.repo }}/{{ pr.number }}?label="></a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+
+State, Checks, Behind main and Updated are live, so they can be newer than the
+rest of this page: a pull request merged since the page was published is still
+listed, but its State already says merged.
+
+In the two report tables below, a hyphen (**-**) means that the pull request does not touch that
 part of the code, so no new report was generated for it; the report for the main
 branch, in the tables above, still applies. **N/A** (not available) means that a
 report is expected but has not been published: the workflow may still be running,
@@ -233,6 +281,8 @@ For ✅ and ❌, see the notes at the end of this page.
 
 ## Notes
 
+* The badges come from [shields.io](https://shields.io) and, for the workflows on main, from GitHub. Your browser fetches them each time the page is opened, so they are current, but a change can take a few minutes to show: each badge is cached for a short while.
+* The **Checks** badge of a pull request is about the checks of its newest commit. A ✅ or ❌ after a report is about the run that made that report, which can be older, or part of a rebuild of the whole site, so the two can disagree.
 * A ✅ or a ❌ after a link, in any of the tables, shows whether the run that made that report passed or failed. **N/A ❌** means that the latest run failed before it wrote a report. A link without a mark is a report whose workflow did not record how its run ended.
 * If a cell in the PR tables says "N/A" when you expect a report, check that the appropriate [Github Actions](https://github.com/{{site.repo}}/actions) workflow completed successfully.
 * You can also check the contents of the [gh-pages branch of this repo](https://github.com/{{site.repo}}/tree/gh-pages) to see whether it has the appropriate directory.

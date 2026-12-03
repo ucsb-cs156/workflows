@@ -16,6 +16,10 @@ name: "125-test-docs-index-page: the gh-pages index page renders, and its cells 
 #   PR 103  touches backend and frontend; nothing is published yet
 #   PR 104  like 103, but an older Stryker report is still on the branch
 #
+# For the table "Status of pull requests" (ucsb-cs156/workflows#94), the branch
+# of PR 102 has a slash in its name, the title of PR 103 has an &, and PR 104
+# comes from a fork.
+#
 # Some report folders also have a report-result.json, the file that says how
 # the run behind the report ended (ucsb-cs156/workflows#77):
 #
@@ -58,7 +62,7 @@ jobs:
           repo: ucsb-cs156/proj-example
           owner: ucsb-cs156
           repo_name: proj-example
-          pull_requests: [{"url":"https://github.com/ucsb-cs156/proj-example/pull/101","author":{"login":"alice"},"number":101,"title":"Everything","headRefName":"everything","backend":true,"frontend":true,"frontendSrc":true},{"url":"https://github.com/ucsb-cs156/proj-example/pull/102","author":{"login":"bob"},"number":102,"title":"Backend only","headRefName":"backend-only","backend":true,"frontend":false,"frontendSrc":false},{"url":"https://github.com/ucsb-cs156/proj-example/pull/103","author":{"login":"carol"},"number":103,"title":"Nothing published yet","headRefName":"not-yet","backend":true,"frontend":true,"frontendSrc":true},{"url":"https://github.com/ucsb-cs156/proj-example/pull/104","author":{"login":"dave"},"number":104,"title":"An older Stryker report","headRefName":"older-report","backend":true,"frontend":true,"frontendSrc":true}]
+          pull_requests: [{"url":"https://github.com/ucsb-cs156/proj-example/pull/101","author":{"login":"alice"},"number":101,"title":"Everything","headRefName":"everything","headRefOid":"1111111111111111111111111111111111111111","isCrossRepository":false,"backend":true,"frontend":true,"frontendSrc":true},{"url":"https://github.com/ucsb-cs156/proj-example/pull/102","author":{"login":"bob"},"number":102,"title":"Backend only","headRefName":"bob/backend-only","headRefOid":"2222222222222222222222222222222222222222","isCrossRepository":false,"backend":true,"frontend":false,"frontendSrc":false},{"url":"https://github.com/ucsb-cs156/proj-example/pull/103","author":{"login":"carol"},"number":103,"title":"Nothing published yet & more","headRefName":"not-yet","headRefOid":"3333333333333333333333333333333333333333","isCrossRepository":false,"backend":true,"frontend":true,"frontendSrc":true},{"url":"https://github.com/ucsb-cs156/proj-example/pull/104","author":{"login":"dave"},"number":104,"title":"An older Stryker report","headRefName":"older-report","headRefOid":"4444444444444444444444444444444444444444","isCrossRepository":true,"backend":true,"frontend":true,"frontendSrc":true}]
           main_workflows: [{"file":"01-gh-pages-pr-table.yml","name":"01-gh-pages-pr-table: Rebuild table of PRs"},{"file":"34-frontend-main-mutation-testing.yml","name":"34: Stryker & friends"}]
           EOF
           # the reports that are on the branch
@@ -131,6 +135,9 @@ jobs:
             if [ "${found}" -eq "$1" ]; then echo "ok  ${found} x  $2"; else bad "Expected $1 lines with '$2', found ${found}"; fi
           }
 
+          gh=https://github.com/ucsb-cs156/proj-example
+          shields=https://img.shields.io/github
+
           # the layout and the settings that workflow 01 adds
           has '<title>proj-example</title>'
           has '<h1>Documentation for proj-example</h1>'
@@ -148,8 +155,6 @@ jobs:
           has 'The badges on this page are live; everything else is as of that time.</p>'
 
           # Status of main (ucsb-cs156/workflows#93): four badges from shields.io ...
-          gh=https://github.com/ucsb-cs156/proj-example
-          shields=https://img.shields.io/github
           has '<h2 id="status-of-main">Status of main</h2>'
           has "<a href=\"${gh}/commits/main\"><img alt=\"Checks of the newest commit on main\" src=\"${shields}/check-runs/ucsb-cs156/proj-example/main?label=main\" /></a>"
           has "<a href=\"${gh}/commits/main\"><img alt=\"Last commit to main\" src=\"${shields}/last-commit/ucsb-cs156/proj-example/main\" /></a>"
@@ -167,10 +172,26 @@ jobs:
           count 0 '{%'
           count 0 '{{'
 
-          # one row per pull request in each of the two tables
+          # one row per pull request in each of the three tables
           for pr in 101 102 103 104; do
-            count 2 "<a href=\"https://github.com/ucsb-cs156/proj-example/pull/${pr}\">PR ${pr}</a>"
+            count 3 "<a href=\"https://github.com/ucsb-cs156/proj-example/pull/${pr}\">PR ${pr}</a>"
           done
+
+          # Status of pull requests (ucsb-cs156/workflows#94): live badges, by number,
+          # head commit and branch
+          for pr in 101 102 103 104; do
+            sha=$(printf "${pr: -1}%.0s" $(seq 40))
+            has "<td><a href=\"${gh}/pull/${pr}\"><img alt=\"State of PR ${pr}\" src=\"${shields}/pulls/detail/state/ucsb-cs156/proj-example/${pr}?label=\" /></a></td>"
+            has "<td><a href=\"${gh}/pull/${pr}/checks\"><img alt=\"Checks of PR ${pr}\" src=\"${shields}/check-runs/ucsb-cs156/proj-example/${sha}?label=\" /></a></td>"
+            has "<td><a href=\"${gh}/pull/${pr}\"><img alt=\"Last update of PR ${pr}\" src=\"${shields}/pulls/detail/last-update/ucsb-cs156/proj-example/${pr}?label=\" /></a></td>"
+          done
+          has "<td><a href=\"${gh}/compare/everything...main\"><img alt=\"Commits on main that PR 101 does not have\" src=\"${shields}/commits-difference/ucsb-cs156/proj-example?base=everything&amp;head=main&amp;label=\" /></a></td>"
+          # a slash in the branch: as it is in the path, encoded in the query
+          has "<td><a href=\"${gh}/compare/bob/backend-only...main\"><img alt=\"Commits on main that PR 102 does not have\" src=\"${shields}/commits-difference/ucsb-cs156/proj-example?base=bob%2Fbackend-only&amp;head=main&amp;label=\" /></a></td>"
+          # PR 104 comes from a fork: no badge, a hyphen with the reason
+          has '<td title="The branch of this PR is in a fork, so this page cannot compare it with main.">-</td>'
+          count 3 '/commits-difference/'
+          has '<td>Nothing published yet &amp; more</td>'
 
           # the marks (ucsb-cs156/workflows#77)
           passed=' <span role="img" aria-label="passed" title="The run that made this report passed.">✅</span>'
