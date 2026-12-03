@@ -20,6 +20,7 @@ tbody tr:nth-child(even) {background-color: #f2f2f2;}
 .badges img {vertical-align: middle;}
 ul.badges {list-style: none; padding-left: 0;}
 ul.badges li {margin: 4px 0;}
+.closed-prs td:nth-child(1), .closed-prs td:nth-child(5) {white-space: nowrap;}
 </style>
 
 {% comment %}
@@ -278,6 +279,56 @@ For ✅ and ❌, see the notes at the end of this page.
 {% endfor %}
 </tbody>
 </table>
+
+## Recently Closed Pull Requests
+
+{% comment %}
+  The pull requests closed or merged in the last closed_pull_requests_days
+  days whose reports are still on the site (ucsb-cs156/workflows#95).  Workflows
+  01 and 04 put them into _config.yml as closed_pull_requests, newest first.
+  Workflow 01 removes the folder prs/<number>/ of a pull request that many days
+  after it was closed; once the folder is gone, the pull request is left out
+  here by itself, since published_reports no longer has anything under it.
+{% endcomment %}
+{%- assign closed_shown = 0 -%}
+{%- for pr in site.closed_pull_requests -%}
+  {%- capture pr_folder -%}|/prs/{{ pr.number }}/{%- endcapture -%}
+  {%- if published_reports contains pr_folder -%}{%- assign closed_shown = closed_shown | plus: 1 -%}{%- endif -%}
+{%- endfor %}
+{% if closed_shown > 0 -%}
+The pull requests closed in the last {{ site.closed_pull_requests_days }} days whose
+reports are still on this site.
+
+<table class="closed-prs">
+<thead>
+<tr>
+<th>PR</th>
+<th>Title</th>
+<th>Author</th>
+<th>State</th>
+<th>Closed</th>
+<th>Reports still on this site</th>
+</tr>
+</thead>
+<tbody>
+{%- for pr in site.closed_pull_requests -%}
+{%- capture pr_folder -%}|/prs/{{ pr.number }}/{%- endcapture -%}
+{%- if published_reports contains pr_folder %}
+<tr>
+<td><a href="{{pr.url}}">PR {{pr.number}}</a></td>
+<td>{{pr.title | escape}}</td>
+<td>{{pr.author.login}}</td>
+<td><a href="{{pr.url}}"><img alt="State of PR {{pr.number}}" src="https://img.shields.io/github/pulls/detail/state/{{ site.repo }}/{{ pr.number }}?label="></a></td>
+<td>{{ pr.closedAt | date: "%a %-d %b %Y" }}</td>
+<td>{% include closed-pr-reports.html number=pr.number %}</td>
+</tr>
+{%- endif -%}
+{%- endfor %}
+</tbody>
+</table>
+{%- else -%}
+No pull request closed in the last {{ site.closed_pull_requests_days | default: 7 }} days has reports on this site.
+{%- endif %}
 
 ## Notes
 

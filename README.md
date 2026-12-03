@@ -22,7 +22,10 @@ Each workflow starts with a comment showing an example invocation.
   requests" has live shields.io badges for each one: its state (draft, open, merged, rejected), the
   checks of its head commit, how many commits of main its branch does not have, and when it was
   last updated. For that, the pull request list of `01` and `04` includes `headRefOid` and
-  `isCrossRepository`.
+  `isCrossRepository`. After the open pull requests, "Recently Closed Pull Requests" lists those
+  closed in the last `PRUNE_GRACE_DAYS` days (also an input of `04`, default 7) whose reports are
+  still on the site, with links to those reports; once `01` has removed a pull request's folder,
+  it is no longer listed.
   After publishing the page, `01` also looks at the `prs/<number>/` folders on `gh-pages`, where the
   reports of each pull request are, and removes those whose pull request has been closed for at
   least `PRUNE_GRACE_DAYS` days (default 7), at most `PRUNE_MAX` (default 50) per run, in one
