@@ -614,17 +614,12 @@ jobs:
         check_artifacts: true
         if_no_artifact_found: warn
 
-    - name: Stryker (main, incremental)
-      id: stryker
-      working-directory: ./frontend
-      continue-on-error: true
-      run: |
-        npx stryker run --incremental --incrementalFile history/stryker-incremental-main.json
-
-    # The script that reads the report's score, for the step below
-    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
-    # else changes.
-    - name: Get the script that reads the report's score
+    # The scripts for the steps below: one that lets Stryker test again the
+    # survivors that no test covers (ucsb-cs156/workflows#110), and one that
+    # reads the report's score (ucsb-cs156/workflows#96).  If this fails,
+    # Stryker reuses its old results as it did before, and the page shows no
+    # score; nothing else changes.
+    - name: Get the scripts for Stryker's results
       if: ${{ !cancelled() }}
       continue-on-error: true
       uses: actions/checkout@v7
@@ -633,6 +628,26 @@ jobs:
         ref: main
         path: .ucsb-cs156-workflows
         sparse-checkout: python
+
+    # Stryker reuses the old "Survived" of a mutant that no test covers (code
+    # that runs once, when a module is loaded) until that line of code
+    # changes, even after a new test kills it.  Removing those results from
+    # the file makes Stryker test them again (ucsb-cs156/workflows#110).  The
+    # same step is in f-build-stryker-for-each-pr below and in
+    # 34-frontend-main-mutation-testing.yml.  Change them together.
+    - name: Let Stryker test again the survivors that no test covers
+      continue-on-error: true
+      working-directory: ./frontend
+      run: |
+        script=../.ucsb-cs156-workflows/python/stryker_retest_static_survivors.py
+        if [ -f "${script}" ]; then python3 "${script}" history/stryker-incremental-main.json; fi
+
+    - name: Stryker (main, incremental)
+      id: stryker
+      working-directory: ./frontend
+      continue-on-error: true
+      run: |
+        npx stryker run --incremental --incrementalFile history/stryker-incremental-main.json
 
     # For the index page of the site, which marks the Stryker link with a check
     # or a cross (ucsb-cs156/workflows#77).  The file goes into the report's
@@ -1270,16 +1285,12 @@ jobs:
         path: ${{ env.history_destination }}
         check_artifacts: true
         if_no_artifact_found: warn
-    - name: Stryker (main, incremental)
-      id: stryker
-      working-directory: ./frontend
-      continue-on-error: true
-      run: |
-        npx stryker run --incremental --incrementalFile history/stryker-incremental-${{ matrix.value.number }}.json
-    # The script that reads the report's score, for the step below
-    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
-    # else changes.
-    - name: Get the script that reads the report's score
+    # The scripts for the steps below: one that lets Stryker test again the
+    # survivors that no test covers (ucsb-cs156/workflows#110), and one that
+    # reads the report's score (ucsb-cs156/workflows#96).  If this fails,
+    # Stryker reuses its old results as it did before, and the page shows no
+    # score; nothing else changes.
+    - name: Get the scripts for Stryker's results
       if: ${{ !cancelled() }}
       continue-on-error: true
       uses: actions/checkout@v7
@@ -1288,6 +1299,22 @@ jobs:
         ref: main
         path: .ucsb-cs156-workflows
         sparse-checkout: python
+
+    # The same step as in build-stryker-main above; see the comment there
+    # (ucsb-cs156/workflows#110).
+    - name: Let Stryker test again the survivors that no test covers
+      continue-on-error: true
+      working-directory: ./frontend
+      run: |
+        script=../.ucsb-cs156-workflows/python/stryker_retest_static_survivors.py
+        if [ -f "${script}" ]; then python3 "${script}" history/stryker-incremental-${{ matrix.value.number }}.json; fi
+
+    - name: Stryker (main, incremental)
+      id: stryker
+      working-directory: ./frontend
+      continue-on-error: true
+      run: |
+        npx stryker run --incremental --incrementalFile history/stryker-incremental-${{ matrix.value.number }}.json
 
     # For the index page of the site, which marks the Stryker link with a check
     # or a cross (ucsb-cs156/workflows#77).  The file goes into the report's

@@ -83,13 +83,12 @@ jobs:
         run: npx tsc -b
         working-directory: ./frontend
 
-      - id: stryker
-        run: npx stryker run --incremental --incrementalFile reports/stryker-incremental-main.json
-        working-directory: ./frontend
-      # The script that reads the report's score, for the step below
-      # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
-      # else changes.
-      - name: Get the script that reads the report's score
+      # The scripts for the steps below: one that lets Stryker test again the
+      # survivors that no test covers (ucsb-cs156/workflows#110), and one that
+      # reads the report's score (ucsb-cs156/workflows#96).  If this fails,
+      # Stryker reuses its old results as it did before, and the page shows no
+      # score; nothing else changes.
+      - name: Get the scripts for Stryker's results
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/checkout@v7
@@ -98,6 +97,22 @@ jobs:
           ref: main
           path: .ucsb-cs156-workflows
           sparse-checkout: python
+
+      # Stryker reuses the old "Survived" of a mutant that no test covers (code
+      # that runs once, when a module is loaded) until that line of code
+      # changes, even after a new test kills it.  Removing those results from
+      # the file makes Stryker test them again (ucsb-cs156/workflows#110).  The
+      # same step is in 02-gh-pages-rebuild.yml, twice.  Change them together.
+      - name: Let Stryker test again the survivors that no test covers
+        continue-on-error: true
+        working-directory: ./frontend
+        run: |
+          script=../.ucsb-cs156-workflows/python/stryker_retest_static_survivors.py
+          if [ -f "${script}" ]; then python3 "${script}" reports/stryker-incremental-main.json; fi
+
+      - id: stryker
+        run: npx stryker run --incremental --incrementalFile reports/stryker-incremental-main.json
+        working-directory: ./frontend
 
       # For the index page of the site, which marks the Stryker link with a check
       # or a cross (ucsb-cs156/workflows#77).  The file goes into the report's
