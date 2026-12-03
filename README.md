@@ -40,7 +40,13 @@ Each workflow starts with a comment showing an example invocation.
   with a short YAML header, `report_result: passed` or `failed` and `report_written: true` or
   `false`; Jekyll reads the header, and publishes the rest of the file, one line of JSON. A report
   folder without the file gets no mark. A workflow for another report needs the same step, and no
-  change to the page. These write the file:
+  change to the page. The header can also have `report_score:`, the report's main number (for
+  example 99.5), which the page shows before the mark: "stryker 99.5% ❌". The step reads it with
+  `python/report_score.py` (tests in `python/test_report_score.py`): instruction coverage for
+  JaCoCo, mutation coverage for Pitest, statement coverage for frontend coverage, and the mutation
+  score for Stryker, rounded to one decimal but never up to 100. A step just before it checks out
+  the `python` folder of this repo; if that fails, there is no score and nothing else changes.
+  These write the file:
   * Stryker: `33`, `34` and the two Stryker jobs of the rebuild, `02`.
   * Pitest: `13`, `14` and the two Pitest jobs of the rebuild. Here the file is also written when
     Pitest did not run because an earlier step failed, so that an older report, with its older

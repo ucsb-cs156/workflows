@@ -53,11 +53,19 @@ ul.badges li {margin: 4px 0;}
   We collect the results once, as "|<folder>=<result>|", for example
   "|/prs/867/stryker/=passed|" or "|/stryker/=failed-no-report|".  The cells
   (see _includes) then do a cheap substring test.
+
+  The header can also have the report's main number, report_score: 99.5 (a
+  percentage; ucsb-cs156/workflows#96).  Those are collected the same way, as
+  "|<folder>=<score>|", in report_scores; see _includes/result-mark.html.
 {% endcomment %}
 {%- assign report_results = "|" -%}
+{%- assign report_scores = "|" -%}
 {%- for p in site.pages -%}
   {%- if p.report_result -%}
     {%- capture report_results -%}{{ report_results }}{{ p.dir }}={{ p.report_result }}{%- if p.report_written == false -%}-no-report{%- endif -%}|{%- endcapture -%}
+    {%- if p.report_score -%}
+      {%- capture report_scores -%}{{ report_scores }}{{ p.dir }}={{ p.report_score }}|{%- endcapture -%}
+    {%- endif -%}
   {%- endif -%}
 {%- endfor %}
 
@@ -334,7 +342,7 @@ No pull request closed in the last {{ site.closed_pull_requests_days | default: 
 
 * The badges come from [shields.io](https://shields.io) and, for the workflows on main, from GitHub. Your browser fetches them each time the page is opened, so they are current, but a change can take a few minutes to show: each badge is cached for a short while.
 * The **Checks** badge of a pull request is about the checks of its newest commit. A ✅ or ❌ after a report is about the run that made that report, which can be older, or part of a rebuild of the whole site, so the two can disagree.
-* A ✅ or a ❌ after a link, in any of the tables, shows whether the run that made that report passed or failed. **N/A ❌** means that the latest run failed before it wrote a report. A link without a mark is a report whose workflow did not record how its run ended.
+* A ✅ or a ❌ after a link, in any of the tables, shows whether the run that made that report passed or failed. The number before it is the report's main figure: instruction coverage for jacoco, mutation coverage for pitest, statement coverage for coverage, and the mutation score for stryker. It is rounded to one decimal, but never up to 100%. **N/A ❌** means that the latest run failed before it wrote a report. A link without a mark is a report whose workflow did not record how its run ended.
 * If a cell in the PR tables says "N/A" when you expect a report, check that the appropriate [Github Actions](https://github.com/{{site.repo}}/actions) workflow completed successfully.
 * You can also check the contents of the [gh-pages branch of this repo](https://github.com/{{site.repo}}/tree/gh-pages) to see whether it has the appropriate directory.
 * A report that is linked for a PR may come from an earlier commit of that PR, if later commits did not touch that part of the code.

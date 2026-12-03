@@ -294,6 +294,19 @@ jobs:
         TEST_PROPERTIES: ${{ secrets.TEST_PROPERTIES }}
       run: mvn -ntp -B test jacoco:report verify
 
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
     # For the index page of the site, which marks the jacoco link with a check or a
     # cross (ucsb-cs156/workflows#86; docs-index/index.md says how the page reads
     # the file).  The file goes into the report's folder, so it is published
@@ -311,6 +324,7 @@ jobs:
         FOLDER: target/site/jacoco
         REPORT: index.html
         MARKER: jacoco
+        SCORE: jacoco # what report_score.py reads
       run: |
         mkdir -p "${FOLDER}"
         commit="${COMMIT:-$(git rev-parse HEAD)}"
@@ -320,12 +334,20 @@ jobs:
         else
           written=false
         fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
         {
           echo "---"
           echo "report_result: ${result}"
           echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
           echo "---"
-          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
         } > "${FOLDER}/report-result.json"
         cat "${FOLDER}/report-result.json"
 
@@ -388,6 +410,19 @@ jobs:
         TEST_PROPERTIES: ${{ secrets.TEST_PROPERTIES }}
       run: mvn -ntp -B test pitest:mutationCoverage -DmutationThreshold=100 
 
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
     # For the index page of the site, which marks the Pitest link with a check or a
     # cross (ucsb-cs156/workflows#84; docs-index/index.md says how the page reads
     # the file).  The file goes into the report's folder, so it is published
@@ -405,6 +440,7 @@ jobs:
         FOLDER: target/pit-reports
         REPORT: index.html
         MARKER: Pit Test Coverage Report
+        SCORE: pitest # what report_score.py reads
       run: |
         mkdir -p "${FOLDER}"
         commit="${COMMIT:-$(git rev-parse HEAD)}"
@@ -414,12 +450,20 @@ jobs:
         else
           written=false
         fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
         {
           echo "---"
           echo "report_result: ${result}"
           echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
           echo "---"
-          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
         } > "${FOLDER}/report-result.json"
         cat "${FOLDER}/report-result.json"
 
@@ -467,6 +511,19 @@ jobs:
       run: npm run coverage
       continue-on-error: true
       working-directory: ./frontend
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
     # For the index page of the site, which marks the coverage link with a check or a
     # cross (ucsb-cs156/workflows#85; docs-index/index.md says how the page reads
     # the file).  The file goes into the report's folder, so it is published
@@ -484,6 +541,7 @@ jobs:
         FOLDER: frontend/coverage
         REPORT: index.html
         MARKER: Code coverage report for
+        SCORE: coverage # what report_score.py reads
       run: |
         mkdir -p "${FOLDER}"
         commit="${COMMIT:-$(git rev-parse HEAD)}"
@@ -493,12 +551,20 @@ jobs:
         else
           written=false
         fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
         {
           echo "---"
           echo "report_result: ${result}"
           echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
           echo "---"
-          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
         } > "${FOLDER}/report-result.json"
         cat "${FOLDER}/report-result.json"
     - name: Upload jest coverage report to Artifacts
@@ -555,6 +621,19 @@ jobs:
       run: |
         npx stryker run --incremental --incrementalFile history/stryker-incremental-main.json
 
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
     # For the index page of the site, which marks the Stryker link with a check
     # or a cross (ucsb-cs156/workflows#77).  The file goes into the report's
     # folder, so it is published together with the report, and it replaces the
@@ -575,12 +654,19 @@ jobs:
         commit="${COMMIT:-$(git rev-parse HEAD)}"
         if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
         if [ -f "${folder}/mutation.html" ]; then written=true; else written=false; fi
+        # The mutation score, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        if [ "${written}" = true ] && [ -f .ucsb-cs156-workflows/python/report_score.py ]; then
+          score=$(python3 .ucsb-cs156-workflows/python/report_score.py stryker "${folder}") || score=""
+        fi
         {
           echo "---"
           echo "report_result: ${result}"
           echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
           echo "---"
-          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
         } > "${folder}/report-result.json"
         cat "${folder}/report-result.json"
 
@@ -815,6 +901,19 @@ jobs:
         TEST_PROPERTIES: ${{ secrets.TEST_PROPERTIES }}
       run: mvn -ntp -B test jacoco:report verify
 
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
     # For the index page of the site, which marks the jacoco link with a check or a
     # cross (ucsb-cs156/workflows#86; docs-index/index.md says how the page reads
     # the file).  The file goes into the report's folder, so it is published
@@ -832,6 +931,7 @@ jobs:
         FOLDER: target/site/jacoco
         REPORT: index.html
         MARKER: jacoco
+        SCORE: jacoco # what report_score.py reads
       run: |
         mkdir -p "${FOLDER}"
         commit="${COMMIT:-$(git rev-parse HEAD)}"
@@ -841,12 +941,20 @@ jobs:
         else
           written=false
         fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
         {
           echo "---"
           echo "report_result: ${result}"
           echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
           echo "---"
-          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
         } > "${FOLDER}/report-result.json"
         cat "${FOLDER}/report-result.json"
 
@@ -924,6 +1032,19 @@ jobs:
         TEST_PROPERTIES: ${{ secrets.TEST_PROPERTIES }}
       run: mvn -ntp -B test pitest:mutationCoverage -DmutationThreshold=100 
 
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
     # For the index page of the site, which marks the Pitest link with a check or a
     # cross (ucsb-cs156/workflows#84; docs-index/index.md says how the page reads
     # the file).  The file goes into the report's folder, so it is published
@@ -941,6 +1062,7 @@ jobs:
         FOLDER: target/pit-reports
         REPORT: index.html
         MARKER: Pit Test Coverage Report
+        SCORE: pitest # what report_score.py reads
       run: |
         mkdir -p "${FOLDER}"
         commit="${COMMIT:-$(git rev-parse HEAD)}"
@@ -950,12 +1072,20 @@ jobs:
         else
           written=false
         fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
         {
           echo "---"
           echo "report_result: ${result}"
           echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
           echo "---"
-          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
         } > "${FOLDER}/report-result.json"
         cat "${FOLDER}/report-result.json"
 
@@ -1022,6 +1152,19 @@ jobs:
       continue-on-error: true
       working-directory: ./frontend
 
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
     # For the index page of the site, which marks the coverage link with a check or a
     # cross (ucsb-cs156/workflows#85; docs-index/index.md says how the page reads
     # the file).  The file goes into the report's folder, so it is published
@@ -1039,6 +1182,7 @@ jobs:
         FOLDER: frontend/coverage
         REPORT: index.html
         MARKER: Code coverage report for
+        SCORE: coverage # what report_score.py reads
       run: |
         mkdir -p "${FOLDER}"
         commit="${COMMIT:-$(git rev-parse HEAD)}"
@@ -1048,12 +1192,20 @@ jobs:
         else
           written=false
         fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
         {
           echo "---"
           echo "report_result: ${result}"
           echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
           echo "---"
-          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
         } > "${FOLDER}/report-result.json"
         cat "${FOLDER}/report-result.json"
 
@@ -1124,6 +1276,19 @@ jobs:
       continue-on-error: true
       run: |
         npx stryker run --incremental --incrementalFile history/stryker-incremental-${{ matrix.value.number }}.json
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
     # For the index page of the site, which marks the Stryker link with a check
     # or a cross (ucsb-cs156/workflows#77).  The file goes into the report's
     # folder, so it is published together with the report, and it replaces the
@@ -1144,12 +1309,19 @@ jobs:
         commit="${COMMIT:-$(git rev-parse HEAD)}"
         if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
         if [ -f "${folder}/mutation.html" ]; then written=true; else written=false; fi
+        # The mutation score, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        if [ "${written}" = true ] && [ -f .ucsb-cs156-workflows/python/report_score.py ]; then
+          score=$(python3 .ucsb-cs156-workflows/python/report_score.py stryker "${folder}") || score=""
+        fi
         {
           echo "---"
           echo "report_result: ${result}"
           echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
           echo "---"
-          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
         } > "${folder}/report-result.json"
         cat "${folder}/report-result.json"
     - name: Upload stryker incremental file to Artifacts
