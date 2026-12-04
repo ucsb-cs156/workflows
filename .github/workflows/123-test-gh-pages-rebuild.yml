@@ -330,6 +330,16 @@ jobs:
             else
               bad "scenario ${s}: _config.yml lacks repo or pull_requests"
             fi
+            # main.json, next to the index page (#116): this repository and the
+            # newest commit on its main, which part 2 fetched during the run
+            main_json=$(git show "origin/scenario-${s}:main.json" 2>/dev/null || echo '{}')
+            if [ "$(echo "${main_json}" | jq -r .repo)" = "${GITHUB_REPOSITORY}" ] &&
+               echo "${main_json}" | jq -r .sha | grep -qE '^[0-9a-f]{40}$' &&
+               echo "${main_json}" | jq -r .published | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'; then
+              echo "ok  ${s}  published        main.json with repo, sha and published"
+            else
+              bad "scenario ${s}: main.json is missing or not as expected: ${main_json}"
+            fi
 
             # artifacts that are not reports, and working folders
             gone "${s}" f-stryker-incremental-main.json
