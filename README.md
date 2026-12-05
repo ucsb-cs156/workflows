@@ -26,6 +26,12 @@ Each workflow starts with a comment showing an example invocation.
   closed in the last `PRUNE_GRACE_DAYS` days (also an input of `04`, default 7) whose reports are
   still on the site, with links to those reports; once `01` has removed a pull request's folder,
   it is no longer listed.
+  Next to the page, `01` and `04` publish `main.json`, the newest commit on main as of that run,
+  for example `{"repo": "ucsb-cs156-f26/proj-courses-f26-01", "sha": "05034b2…", "published":
+  "2026-12-04T23:40:12Z"}`, at `https://<org>.github.io/<repo>/main.json`. The overview page of a
+  course organization (#97, ucsb-cs156-f26/ucsb-cs156-f26.github.io) reads its "main SHA" column
+  from there: the same origin, so no CORS and none of the GitHub API's rate limit. When main
+  cannot be fetched, the file is left as it was (#116).
   After publishing the page, `01` also looks at the `prs/<number>/` folders on `gh-pages`, where the
   reports of each pull request are, and removes those whose pull request has been closed for at
   least `PRUNE_GRACE_DAYS` days (default 7), at most `PRUNE_MAX` (default 50) per run, in one

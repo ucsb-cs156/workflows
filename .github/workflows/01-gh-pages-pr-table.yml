@@ -3,6 +3,8 @@
 # opened or updated or there is a push to main.  It does not build the
 # reports that the page links to (storybook, javadoc, coverage, ...); those
 # are handled separately, based on which files were modified.
+# Next to the page it publishes main.json, the newest commit on main, for the
+# overview page of the organization (ucsb-cs156/workflows#116).
 #
 # The page itself is the docs-index folder of THIS repository
 # (ucsb-cs156/workflows): one copy for every project repo, so a change to the
@@ -131,14 +133,22 @@ jobs:
           # (ucsb-cs156/workflows#93): read from main itself, whichever commit this run
           # checked out (for a pull request, it is the pull request's).  If main cannot
           # be read, the page lists none.  Keep this identical in workflows 01 and 04.
+          # The same fetch gives MAIN_SHA, the newest commit on main, for main.json below.
           MAIN_WORKFLOWS='[]'
+          MAIN_SHA=''
           MAIN_DIR="${RUNNER_TEMP}/main-workflows"
           mkdir -p "${MAIN_DIR}"
-          if git fetch -q --depth 1 origin main && git archive FETCH_HEAD .github/workflows | tar -x -C "${MAIN_DIR}"; then
-            MAIN_WORKFLOWS=$(python3 .ucsb-cs156-workflows/python/main_workflows.py "${MAIN_DIR}/.github/workflows") || MAIN_WORKFLOWS='[]'
+          if git fetch -q --depth 1 origin main; then
+            MAIN_SHA=$(git rev-parse FETCH_HEAD)
+            if git archive FETCH_HEAD .github/workflows | tar -x -C "${MAIN_DIR}"; then
+              MAIN_WORKFLOWS=$(python3 .ucsb-cs156-workflows/python/main_workflows.py "${MAIN_DIR}/.github/workflows") || MAIN_WORKFLOWS='[]'
+            else
+              echo "::warning::Could not read the workflows of main; the index page will list none."
+            fi
           else
-            echo "::warning::Could not read the workflows of main; the index page will list none."
+            echo "::warning::Could not fetch main; the index page will list no workflows, and main.json is not updated."
           fi
+          echo "Newest commit on main: ${MAIN_SHA:-unknown}"
           echo "Workflows that run on pushes to main: $(echo "${MAIN_WORKFLOWS}" | jq -r 'map(.file) | join(" ")')"
           # The pull requests closed in the last CLOSED_DAYS days, for the section
           # "Recently Closed Pull Requests" (ucsb-cs156/workflows#95).  The page shows
@@ -163,6 +173,17 @@ jobs:
             echo "closed_pull_requests: ${CLOSED_PULL_REQUESTS}"
             echo "closed_pull_requests_days: ${CLOSED_DAYS}"
           } >> site/_config.yml
+          # main.json, next to the index page: the newest commit on main, for the
+          # overview page of the organization (https://<org>.github.io/), which reads it
+          # from this site, on its own origin, so without CORS or the GitHub API's rate
+          # limit (ucsb-cs156/workflows#116).  Jekyll copies the file as it is.  When main
+          # could not be fetched above, the file is not written, and the one on the site
+          # stays.  Keep this identical in workflows 01 and 04.
+          if [ -n "${MAIN_SHA}" ]; then
+            jq -n --arg repo "${OWNER_PLUS_REPOSITORY}" --arg sha "${MAIN_SHA}" \
+              '{repo: $repo, sha: $sha, published: (now | todate)}' > site/main.json
+            echo "main.json: $(cat site/main.json)"
+          fi
 
     - name: Deploy 🚀
       if: always() # always upload artifacts, even if tests fail
