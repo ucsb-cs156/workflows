@@ -25,8 +25,10 @@ name: "125-test-docs-index-page: the gh-pages index page renders, and its cells 
 #
 #   main    jacoco    passed
 #           stryker   failed before it wrote a report (so there is no report)
+#           storybook-coverage  passed, score 87 (ucsb-cs156/workflows#114)
 #   PR 101  stryker   passed, score 100
 #           coverage  failed, score 99.5
+#           storybook-coverage  failed (below its minimum), score 67
 #   PR 103  stryker   failed before it wrote a report
 #   PR 104  stryker   failed before it wrote a report; the older one is not linked
 #
@@ -102,6 +104,8 @@ jobs:
           result stryker failed false
           result prs/101/stryker passed true 100
           result prs/101/coverage failed true 99.5
+          result storybook-coverage passed true 87
+          result prs/101/storybook-coverage failed true 67
           result prs/103/stryker failed false
           mkdir -p site/prs/104/stryker
           echo "an older report" > site/prs/104/stryker/mutation.html
@@ -241,12 +245,16 @@ jobs:
           score() { echo " <span class=\"score\" title=\"The main number of this report: see the notes at the end of this page.\">$1%</span>"; }
           has "<td><a href=\"prs/101/stryker/mutation.html\">stryker</a>$(score 100)${passed}</td>"
           has "<td><a href=\"prs/101/coverage\">coverage</a>$(score 99.5)${failed}</td>"
+          # Storybook Coverage, of main and of PR 101, as a whole percent
+          # (ucsb-cs156/workflows#114)
+          has "<td><a href=\"storybook-coverage\">Storybook Coverage</a>$(score 87)${passed}</td>"
+          has "<td><a href=\"prs/101/storybook-coverage\">Storybook Coverage</a>$(score 67)${failed}</td>"
           # no score where the result has none
-          count 2 'class="score"'
+          count 4 'class="score"'
           has '<td><a href="prs/101/jacoco">jacoco</a></td>'
-          # (the third check is after the Stryker link of the closed PR 90, below)
-          count 3 "${passed}</td>"
-          count 1 "${failed}</td>"
+          # (the fourth check is after the Stryker link of the closed PR 90, below)
+          count 4 "${passed}</td>"
+          count 2 "${failed}</td>"
 
           # PR 101: a link to each of its eight reports
           for href in javadoc chromatic chromatic/build.html jacoco pitest coverage stryker/mutation.html storybook-coverage; do

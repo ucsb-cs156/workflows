@@ -108,6 +108,11 @@ on:
         required: false
         type: string
         default: 'frontend/public/**'
+      STORYBOOK_MIN_COVERAGE:
+        description: "The min_coverage of workflow 37: a Storybook coverage report below this percentage is marked as failed (0 to 100; default 0). Pass the same number as to workflow 37."
+        required: false
+        type: number
+        default: 0
       RESET_GH_PAGES: # no longer used here: the reset happens in part 2. Kept so that existing callers keep working.
         required: false
         type: boolean
@@ -728,10 +733,58 @@ jobs:
       uses: actions/setup-python@v6
       with:
         python-version: "3.x"
+    # Below STORYBOOK_MIN_COVERAGE, the step fails and the report is marked as
+    # failed, as in workflow 37; the job goes on, so that the report is
+    # published.
     - name: Storybook coverage report (see workflow 37)
+      id: report
+      continue-on-error: true
+      env:
+        MIN_COVERAGE: ${{ inputs.STORYBOOK_MIN_COVERAGE }}
       run: |
         python3 .ucsb-cs156-workflows/python/storybook_coverage.py \
-          --html-out ${{ env.destination }}/index.html --label main
+          --html-out ${{ env.destination }}/index.html --label main \
+          --min-coverage "${MIN_COVERAGE:-0}"
+    # For the index page of the site: a check or a cross after the Storybook
+    # Coverage link, with the coverage as a whole percent
+    # (ucsb-cs156/workflows#114).  The same step is in
+    # g-build-storybook-coverage-for-each-pr below, and in
+    # 37-frontend-storybook-coverage.yml.  The "run:" part is the same in
+    # every workflow that writes this file; what differs is in "env:".  Change
+    # them together (128-test-report-result-step.yml checks it).
+    - name: Record whether the Storybook coverage check passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.report.outcome }}
+        FOLDER: frontend/storybook-coverage
+        REPORT: index.html
+        MARKER: Storybook coverage report
+        SCORE: storybook # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
     - name: Upload storybook coverage report to Artifacts
       if: always() # always upload artifacts, even if tests fail
       uses: actions/upload-artifact@v7
@@ -1402,10 +1455,54 @@ jobs:
       uses: actions/setup-python@v6
       with:
         python-version: "3.x"
+    # As in build-storybook-coverage-main above.
     - name: Storybook coverage report (see workflow 37)
+      id: report
+      continue-on-error: true
+      env:
+        MIN_COVERAGE: ${{ inputs.STORYBOOK_MIN_COVERAGE }}
       run: |
         python3 .ucsb-cs156-workflows/python/storybook_coverage.py \
-          --html-out ${{ env.destination }}/index.html --label "PR ${{ matrix.value.number }}"
+          --html-out ${{ env.destination }}/index.html --label "PR ${{ matrix.value.number }}" \
+          --min-coverage "${MIN_COVERAGE:-0}"
+    # For the index page of the site: a check or a cross after the Storybook
+    # Coverage link, with the coverage as a whole percent
+    # (ucsb-cs156/workflows#114).  The "run:" part is the same in
+    # every workflow that writes this file; what differs is in "env:".  Change
+    # them together (128-test-report-result-step.yml checks it).
+    - name: Record whether the Storybook coverage check passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.report.outcome }}
+        FOLDER: frontend/storybook-coverage
+        REPORT: index.html
+        MARKER: Storybook coverage report
+        SCORE: storybook # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
     - name: Upload storybook coverage report to Artifacts
       if: always() # always upload artifacts, even if tests fail
       uses: actions/upload-artifact@v7

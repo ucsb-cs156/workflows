@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import report_score as rs  # noqa: E402
+import storybook_coverage as sc  # noqa: E402
 
 JACOCO_CSV = """\
 GROUP,PACKAGE,CLASS,INSTRUCTION_MISSED,INSTRUCTION_COVERED,BRANCH_MISSED,BRANCH_COVERED,LINE_MISSED,LINE_COVERED,COMPLEXITY_MISSED,COMPLEXITY_COVERED,METHOD_MISSED,METHOD_COVERED
@@ -94,6 +95,21 @@ class PercentTest(unittest.TestCase):
     def test_nothing_to_count(self):
         self.assertIsNone(rs.percent(0, 0))
 
+    def test_whole_numbers(self):
+        # decimals=0, for Storybook coverage (ucsb-cs156/workflows#114)
+        self.assertEqual(rs.percent(2, 3, decimals=0), "67")
+        self.assertEqual(rs.percent(1, 3, decimals=0), "33")
+        self.assertEqual(rs.percent(7, 8, decimals=0), "88")  # 87.5: half up
+        self.assertEqual(rs.percent(1, 8, decimals=0), "13")  # 12.5: half up
+        self.assertEqual(rs.percent(149, 1000, decimals=0), "15")  # 14.9
+        self.assertEqual(rs.percent(144, 1000, decimals=0), "14")  # 14.4
+        self.assertEqual(rs.percent(0, 7, decimals=0), "0")
+        self.assertEqual(rs.percent(7, 7, decimals=0), "100")
+
+    def test_whole_numbers_short_of_100_are_never_100(self):
+        self.assertEqual(rs.percent(199, 200, decimals=0), "99")  # 99.5
+        self.assertEqual(rs.percent(999, 1000, decimals=0), "99")  # 99.9
+
 
 class ReportsTest(unittest.TestCase):
     def setUp(self):
@@ -149,6 +165,35 @@ class ReportsTest(unittest.TestCase):
     def test_stryker_page_without_a_report(self):
         self.write("mutation.html", "<html>an older page</html>")
         self.assertIsNone(rs.score("stryker", self.folder))
+
+    def storybook_page(self, covered, missing):
+        """A report as python/storybook_coverage.py writes it."""
+        results = [sc.PairResult("main/components", "stories/components",
+                                 covered=[f"C{i}.jsx" for i in range(covered)],
+                                 missing=[f"M{i}.jsx" for i in range(missing)])]
+        self.write("index.html", sc.render_html(results, Path("frontend/src"), label="main", min_coverage=50))
+
+    def test_storybook_reads_the_overall_line_as_a_whole_number(self):
+        self.storybook_page(7, 1)  # 87.5%
+        self.assertEqual(rs.score("storybook", self.folder), "88")
+        self.storybook_page(2, 1)  # 66.7%
+        self.assertEqual(rs.score("storybook", self.folder), "67")
+        self.storybook_page(0, 3)
+        self.assertEqual(rs.score("storybook", self.folder), "0")
+
+    def test_storybook_short_of_100_is_never_100(self):
+        self.storybook_page(249, 1)  # 99.6%
+        self.assertEqual(rs.score("storybook", self.folder), "99")
+        self.storybook_page(250, 0)
+        self.assertEqual(rs.score("storybook", self.folder), "100")
+
+    def test_storybook_with_no_component(self):
+        self.storybook_page(0, 0)  # the report says 100%, but there is nothing to count
+        self.assertIsNone(rs.score("storybook", self.folder))
+
+    def test_storybook_page_that_is_not_a_report(self):
+        self.write("index.html", "<html>something else</html>")
+        self.assertIsNone(rs.score("storybook", self.folder))
 
     def test_broken_files_give_no_number(self):
         self.write("jacoco.csv", "not,a,jacoco,file\n1,2,3,4\n")

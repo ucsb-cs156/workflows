@@ -9,6 +9,14 @@
 #   storybook-coverage:
 #     uses: ucsb-cs156/workflows/.github/workflows/37-frontend-storybook-coverage.yml@main
 #
+# Example invocation that fails the check when fewer than 80% of the
+# components have a story (ucsb-cs156/workflows#114):
+# jobs:
+#   storybook-coverage:
+#     uses: ucsb-cs156/workflows/.github/workflows/37-frontend-storybook-coverage.yml@main
+#     with:
+#       min_coverage: 80
+#
 # Example invocation that fails the check when any component lacks a story,
 # treats plain .js/.ts files as components too, and also checks layouts:
 # jobs:
@@ -35,9 +43,18 @@ name: "37-frontend-storybook-coverage: Report components without stories"
 # javadoc, coverage, etc. reports (see workflows 02/04, and
 # docs-index/index.md in this repository for the page that links to them).
 #
-# By default this workflow only *reports*; it never fails the build.  Once
-# every component has a story, pass FAIL_ON_MISSING_STORIES: true from the
-# calling workflow and the check will fail whenever coverage drops below 100%.
+# By default this workflow only *reports*; it never fails the build.  Pass
+# min_coverage (a percentage) from the calling workflow, and the check fails
+# whenever the coverage is below it; the report is still published.  Once
+# every component has a story, min_coverage: 100 (or the older
+# FAIL_ON_MISSING_STORIES: true, which means the same) keeps it there.
+#
+# The report's folder also gets a report-result.json, from which the index
+# page of the site shows a check or a cross after the Storybook Coverage link,
+# with the coverage as a whole percent (ucsb-cs156/workflows#114).  A project
+# that sets min_coverage here should pass the same number to workflow 02 as
+# STORYBOOK_MIN_COVERAGE, so that a rebuild of the site marks the reports the
+# same way.
 #
 # The Python script that does the work is python/storybook_coverage.py in
 # this repo (unit tests: python/test_storybook_coverage.py).
@@ -45,8 +62,13 @@ name: "37-frontend-storybook-coverage: Report components without stories"
 on:
   workflow_call:
     inputs:
+      min_coverage:
+        description: "Fail the job when the percentage of components that have a story is below this. From 0 to 100: a value below 0 counts as 0, and one above 100 as 100. Default 0 (report only). The report is published either way."
+        required: false
+        type: number
+        default: 0
       FAIL_ON_MISSING_STORIES:
-        description: "Fail the job when at least one component has no story. Off by default (report only)."
+        description: "Fail the job when at least one component has no story; the same as min_coverage: 100. Off by default (report only)."
         required: false
         type: boolean
         default: false
@@ -126,11 +148,14 @@ jobs:
           echo "prefix=${prefix}" >> "$GITHUB_OUTPUT"
 
       - name: Report Storybook coverage
+        id: report
         # The script prints a Markdown report and also appends it to
         # $GITHUB_STEP_SUMMARY, and writes an HTML copy for gh-pages.  It
-        # exits non-zero only when FAIL_ON_MISSING_STORIES is "true" and at
-        # least one story is missing.
+        # exits non-zero only when the coverage is below min_coverage, or when
+        # FAIL_ON_MISSING_STORIES is "true" and at least one story is missing;
+        # it writes the reports first.
         env:
+          MIN_COVERAGE: ${{ inputs.min_coverage }}
           FAIL_ON_MISSING_STORIES: ${{ inputs.FAIL_ON_MISSING_STORIES }}
           INCLUDE_JS: ${{ inputs.INCLUDE_JS }}
           DIR_PAIRS: ${{ inputs.DIR_PAIRS }}
@@ -139,6 +164,7 @@ jobs:
         run: |
           args=(--src-root "${SRC_ROOT}")
           args+=(--html-out storybook-coverage-report/index.html --label "${LABEL}")
+          args+=(--min-coverage "${MIN_COVERAGE:-0}")
           if [ "${INCLUDE_JS}" = "true" ]; then
             args+=(--include-js)
           fi
@@ -147,6 +173,49 @@ jobs:
           done
           echo "Running: python3 .ucsb-cs156-workflows/python/storybook_coverage.py ${args[*]}"
           python3 .ucsb-cs156-workflows/python/storybook_coverage.py "${args[@]}"
+
+      # For the index page of the site, which marks the Storybook Coverage link
+      # with a check or a cross, and shows the coverage as a whole percent
+      # (ucsb-cs156/workflows#114; docs-index/index.md says how the page reads
+      # the file).  The file goes into the report's folder, so it is published
+      # together with the report and replaces the result of the previous run.
+      # The "run:" part is the same in every workflow that writes this file;
+      # what differs is in "env:".  Change them together
+      # (128-test-report-result-step.yml checks it).
+      - name: Record whether the Storybook coverage check passed, for the index page
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.report.outcome }}
+          FOLDER: storybook-coverage-report
+          REPORT: index.html
+          MARKER: Storybook coverage report
+          SCORE: storybook # what report_score.py reads
+          COMMIT: ${{ github.event.pull_request.head.sha }} # empty when this is not a pull request
+        run: |
+          mkdir -p "${FOLDER}"
+          commit="${COMMIT:-$(git rev-parse HEAD)}"
+          if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+          if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+            written=true
+          else
+            written=false
+          fi
+          # The report's main number, e.g. 99.5 (python/report_score.py,
+          # ucsb-cs156/workflows#96); none when the script or the number is missing.
+          score=""
+          scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+          if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+            score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+          fi
+          {
+            echo "---"
+            echo "report_result: ${result}"
+            echo "report_written: ${written}"
+            if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+            echo "---"
+            echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          } > "${FOLDER}/report-result.json"
+          cat "${FOLDER}/report-result.json"
 
       - name: Upload HTML report to artifacts
         if: always()
@@ -157,8 +226,8 @@ jobs:
           overwrite: true
 
       - name: Deploy HTML report to gh-pages 🚀
-        # Publish even when FAIL_ON_MISSING_STORIES made the previous step
-        # fail; the report is most useful precisely then.
+        # Publish even when min_coverage or FAIL_ON_MISSING_STORIES made the
+        # report step fail; the report is most useful precisely then.
         if: ${{ always() && inputs.PUBLISH_TO_GH_PAGES }}
         uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
         with:

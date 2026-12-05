@@ -18,7 +18,9 @@ name: "128-test-report-result-step: the step that tells the index page whether a
 #      passed or failed, and it left a report, another page, or nothing; with
 #      the report's score where there is one (ucsb-cs156/workflows#96);
 #   3. does the same, more briefly, for the older form of the step in the
-#      Stryker workflows (33, 34 and the two Stryker jobs of 02).
+#      Stryker workflows (33, 34 and the two Stryker jobs of 02);
+#   4. runs the step once on a report of python/storybook_coverage.py that
+#      fell short of its minimum (workflow 37; ucsb-cs156/workflows#114).
 #
 # Each copy gets its score from python/report_score.py, which a step just
 # before it checks out (except in 33, which has the scripts already).
@@ -35,7 +37,9 @@ on:
       - '.github/workflows/32-frontend-coverage.yml'
       - '.github/workflows/33-frontend-pr-mutation-testing.yml'
       - '.github/workflows/34-frontend-main-mutation-testing.yml'
+      - '.github/workflows/37-frontend-storybook-coverage.yml'
       - 'python/report_score.py'
+      - 'python/storybook_coverage.py'
 
 permissions:
   contents: read
@@ -92,13 +96,16 @@ jobs:
           02-gh-pages-rebuild.yml  build-coverage-main  frontend/coverage
           02-gh-pages-rebuild.yml  build-jacoco-main  target/site/jacoco
           02-gh-pages-rebuild.yml  build-pitest-main  target/pit-reports
+          02-gh-pages-rebuild.yml  build-storybook-coverage-main  frontend/storybook-coverage
           02-gh-pages-rebuild.yml  c-build-jacoco-for-each-pr  target/site/jacoco
           02-gh-pages-rebuild.yml  d-build-pitest-for-each-pr  target/pit-reports
           02-gh-pages-rebuild.yml  e-build-coverage-for-each-pr  frontend/coverage
+          02-gh-pages-rebuild.yml  g-build-storybook-coverage-for-each-pr  frontend/storybook-coverage
           12-backend-jacoco.yml  build-jacoco-report  target/site/jacoco
           13-backend-incremental-pitest.yml  build  target/pit-reports
           14-backend-pitest.yml  build  target/pit-reports
           32-frontend-coverage.yml  build  frontend/coverage
+          37-frontend-storybook-coverage.yml  storybook-coverage  storybook-coverage-report
           EOF
           LC_ALL=C sort expected-places.txt > expected.txt
           jq -r '.[] | "\(.file)  \(.job)  \(.env.FOLDER)"' copies.json | LC_ALL=C sort > found.txt
@@ -132,7 +139,7 @@ jobs:
           fi
 
           # SCORE says which kind of report report_score.py reads in FOLDER
-          wrong_score=$(jq -r '.[] | select(({"target/site/jacoco": "jacoco", "target/pit-reports": "pitest", "frontend/coverage": "coverage"}[.env.FOLDER]) != .env.SCORE) | "\(.file) \(.job): FOLDER \(.env.FOLDER), SCORE \(.env.SCORE)"' copies.json)
+          wrong_score=$(jq -r '.[] | select(({"target/site/jacoco": "jacoco", "target/pit-reports": "pitest", "frontend/coverage": "coverage", "frontend/storybook-coverage": "storybook", "storybook-coverage-report": "storybook"}[.env.FOLDER]) != .env.SCORE) | "\(.file) \(.job): FOLDER \(.env.FOLDER), SCORE \(.env.SCORE)"' copies.json)
           if [ -z "${wrong_score}" ]; then
             echo "ok  every copy's SCORE fits its FOLDER"
           else
@@ -277,6 +284,32 @@ jobs:
           else
             echo "::error::the Stryker form of the step did not write the expected report-result.json"
             cat "${work}/stryker.out" "${stryker_dir}/frontend/reports/mutation/report-result.json" 2>/dev/null
+            failures=$((failures + 1))
+          fi
+
+          # Storybook coverage (workflow 37, ucsb-cs156/workflows#114): 2 of 3
+          # components have a story (66.7%), below a minimum of 80.  The script
+          # fails but writes its report; the step records "failed", with the
+          # coverage as a whole percent: 67.
+          sb_src="${work}/storybook/src"
+          mkdir -p "${sb_src}/main/components" "${sb_src}/stories/components"
+          for c in A B C; do : > "${sb_src}/main/components/${c}.jsx"; done
+          for c in A B; do : > "${sb_src}/stories/components/${c}.stories.jsx"; done
+          sb_folder="${work}/storybook/storybook-coverage-report"
+          if python3 python/storybook_coverage.py --src-root "${sb_src}" --no-summary \
+               --html-out "${sb_folder}/index.html" --label main --min-coverage 80 > "${work}/storybook.out" 2>&1; then
+            echo "::error::storybook_coverage.py should fail below its minimum coverage"
+            failures=$((failures + 1))
+          fi
+          OUTCOME=failure FOLDER="${sb_folder}" REPORT=index.html MARKER="Storybook coverage report" SCORE=storybook \
+            COMMIT="" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=ucsb-cs156/proj-example GITHUB_RUN_ID=45 \
+            SCRIPTS_DIR="${PWD}/python" bash -e step.sh >> "${work}/storybook.out" 2>&1
+          if [ "$(sed -n 2,4p "${sb_folder}/report-result.json")" = "$(printf 'report_result: failed\nreport_written: true\nreport_score: 67')" ] &&
+             tail -n 1 "${sb_folder}/report-result.json" | jq -e '.score == 67' > /dev/null; then
+            echo "ok  Storybook coverage below its minimum: failed, report written, score 67"
+          else
+            echo "::error::the step did not write the expected report-result.json for Storybook coverage"
+            cat "${work}/storybook.out" "${sb_folder}/report-result.json" 2>/dev/null
             failures=$((failures + 1))
           fi
 
