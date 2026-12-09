@@ -30,7 +30,7 @@ jobs:
           labels["$name"]=1
           done < <(gh pr view $PR_NO --json labels --jq '.labels[].name')
           
-          PR_DATA=$(gh pr view --json "$(gh pr view $PR_NO --json 2>&1 | tail -n +2 | tr -d ' ' | paste -sd, -)")
+          PR_DATA=$(gh pr view $PR_NO --json "$(gh pr view $PR_NO --json 2>&1 | tail -n +2 | tr -d ' ' | paste -sd, -)")
           
           IS_DRAFT=$(jq '.isDraft' <<< "$PR_DATA")
           if [[ "$IS_DRAFT" == "true" ]]; then
