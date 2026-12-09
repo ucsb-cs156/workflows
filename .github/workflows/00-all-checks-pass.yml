@@ -96,6 +96,7 @@ jobs:
         env:
           CI_FAILED: ${{ steps.wait-for-checks.outcome == 'failure' }}
           PR_NO: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [[ "$CI_FAILED" == "true" ]]; then
             gh pr edit "$PR_NO" --add-label "FIXME-Address-CI" || true
