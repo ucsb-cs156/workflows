@@ -22,9 +22,12 @@ jobs:
   enforce:
     runs-on: ubuntu-latest
     if: github.event.pull_request.head.repo.full_name == github.repository
-
+    permissions:
+      actions: read
+      pull-requests: write
     steps:
       - name: Wait for all other checks to finish
+        id: wait-for-checks
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
           VERBOSE: ${{ inputs.verbose }}
@@ -70,6 +73,7 @@ jobs:
               | select(.conclusion != "success")
               | select((.name == "deploy" and .conclusion == "skipped") | not)
               | select((.name == "Publish Docker Image" and .conclusion == "cancelled") | not)
+              | select((.name == "Apply Automatically Determinable FIXME labels" and .conclusion == "skipped") | not)
               | {name: .name, status: .status, conclusion: .conclusion}
             ]')
           failed=$(echo "$failed_checks" | jq 'length')
@@ -86,3 +90,16 @@ jobs:
 
           
 
+      - name: Apply CI Labels
+        if: github.repository_owner != 'ucsb-cs156' && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          CI_FAILED: ${{ steps.wait-for-checks.outcome == 'failure' }}
+          PR_NO: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ "$CI_FAILED" == "true" ]]; then
+            gh pr edit "$PR_NO" --add-label "FIXME-Address-CI" || true
+            gh pr edit "$PR_NO" --remove-label "Ready-For-Staff" || true
+          else
+            gh pr edit "$PR_NO" --remove-label "FIXME-Address-CI" || true
+          fi
