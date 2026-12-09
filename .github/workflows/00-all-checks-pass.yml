@@ -92,15 +92,15 @@ jobs:
 
       - name: Apply CI Labels
         if: ${{ !cancelled() && github.repository_owner != 'ucsb-cs156' && github.event_name == 'pull_request' }}
-        continue-on-error: true
         env:
           CI_FAILED: ${{ steps.wait-for-checks.outcome == 'failure' }}
           PR_NO: ${{ github.event.pull_request.number }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if [[ "$CI_FAILED" == "true" ]]; then
-            gh pr edit -R "$GITHUB_REPOSITORY" "$PR_NO" --add-label "FIXME-Address-CI" || true
-            gh pr edit -R "$GITHUB_REPOSITORY" "$PR_NO" --remove-label "Ready-For-Staff" || true
+            gh pr edit "$PR_NO" --add-label "FIXME-Address-CI" || true
+            gh pr edit "$PR_NO" --remove-label "Ready-For-Staff" || true
           else
-            gh pr edit -R "$GITHUB_REPOSITORY" "$PR_NO" --remove-label "FIXME-Address-CI" || true
+            gh pr edit "$PR_NO" --remove-label "FIXME-Address-CI" || true
           fi
