@@ -34,7 +34,7 @@ jobs:
           
           IS_DRAFT=$(jq '.isDraft' <<< "$PR_DATA")
           if [[ "$IS_DRAFT" == "true" ]]; then
-            echo "PR is a draft, skipping label application" >> $GITHUB_OUTPUT
+            echo "PR is a draft, skipping label application" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           
@@ -85,6 +85,6 @@ jobs:
             fi
           fi
           
-          if [[ "FAILED" != "false" && -n "${labels["Ready-For-Staff"]+set}" ]]; then
+          if [[ "$FAILED" != "false" && -n "${labels["Ready-For-Staff"]+set}" ]]; then
             gh pr edit "$PR_NO" --remove-label "Ready-For-Staff"
           fi

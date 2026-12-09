@@ -91,7 +91,7 @@ jobs:
           
 
       - name: Apply CI Labels
-        if: github.repository_owner != 'ucsb-cs156' && github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.repository_owner != 'ucsb-cs156' && github.event_name == 'pull_request' }}
         continue-on-error: true
         env:
           CI_FAILED: ${{ steps.wait-for-checks.outcome == 'failure' }}
