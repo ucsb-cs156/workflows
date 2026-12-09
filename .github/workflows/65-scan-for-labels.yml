@@ -42,7 +42,7 @@ jobs:
           
           PR_ASSIGNED="$(jq '.assignees[] | length' <<< "$PR_DATA")"
           if (( PR_ASSIGNED == 0 )); then
-            gh pr edit --assign "$(gh pr view --json author --jq '.login')"
+            gh pr edit --add-assignee "$(jq '.author.login' <<< "$PR_DATA")"
             if [[ -n "${labels["FIXME-Assign-PR"]+set}" ]]; then
               gh pr edit $PR_NO --remove-label "FIXME-Assign-PR"
             fi
