@@ -85,6 +85,27 @@ jobs:
             fi
           fi
           
+          REVIEW_COUNT=$(jq '.reviews | length' <<< "$PR_DATA")
+          if (( REVIEW_COUNT == 0 )); then
+            gh pr edit "$PR_NO" --add-label "FIXME-Team CR" || true
+            FAILED="true"
+          else
+            if [[ -n "${labels["FIXME-Team CR"]+set}" ]]; then
+              gh pr edit "$PR_NO" --remove-label "FIXME-Team CR"
+            fi
+          fi
+          
+          TEST_PLAN_EXISTS=$(jq '.body | contains("Test Plan")' <<< "$PR_DATA")
+          if [[ "$TEST_PLAN_EXISTS" == "false" ]]; then
+            gh pr edit "$PR_NO" --add-label "FIXME-Test-Plan" || true
+            FAILED="true"
+          else
+            if [[ -n "${labels["FIXME-Test-Plan"]+set}" ]]; then
+              gh pr edit "$PR_NO" --remove-label "FIXME-Test-Plan"
+            fi
+          fi
+          
           if [[ "$FAILED" != "false" && -n "${labels["Ready-For-Staff"]+set}" ]]; then
             gh pr edit "$PR_NO" --remove-label "Ready-For-Staff"
           fi
+          
