@@ -28,9 +28,9 @@ jobs:
           declare -A labels
           while IFS= read -r name; do
           labels["$name"]=1
-          done < <(gh pr view $PR_NO --json labels --jq '.labels[].name')
+          done < <(gh pr view "$PR_NO" --json labels --jq '.labels[].name')
           
-          PR_DATA=$(gh pr view $PR_NO --json "$(gh pr view $PR_NO --json 2>&1 | tail -n +2 | tr -d ' ' | paste -sd, -)")
+          PR_DATA=$(gh pr view "$PR_NO" --json "$(gh pr view "$PR_NO" --json 2>&1 | tail -n +2 | tr -d ' ' | paste -sd, -)")
           
           IS_DRAFT=$(jq '.isDraft' <<< "$PR_DATA")
           if [[ "$IS_DRAFT" == "true" ]]; then
@@ -42,49 +42,49 @@ jobs:
           
           PR_ASSIGNED="$(jq '.assignees[] | length' <<< "$PR_DATA")"
           if (( PR_ASSIGNED == 0 )); then
-            gh pr edit --add-assignee "$(jq '.author.login' <<< "$PR_DATA")"
+            gh pr edit "$PR_NO" --add-assignee "$(jq '.author.login' <<< "$PR_DATA")"
             if [[ -n "${labels["FIXME-Assign-PR"]+set}" ]]; then
-              gh pr edit $PR_NO --remove-label "FIXME-Assign-PR"
+              gh pr edit "$PR_NO" --remove-label "FIXME-Assign-PR"
             fi
           fi
           
           ISSUE_LINKED="$(jq '.closingIssuesReferences[] | length' <<< "$PR_DATA")"
           if (( ISSUE_LINKED == 0 )); then
-            gh pr edit $PR_NO --add-label "FIXME-Link-To-Issue" || true
+            gh pr edit "$PR_NO" --add-label "FIXME-Link-To-Issue" || true
             FAILED="true"
           else
             if [[ -n "${labels["FIXME-Link-To-Issue"]+set}" ]]; then
-              gh pr edit $PR_NO --remove-label "FIXME-Link-To-Issue"
+              gh pr edit "$PR_NO" --remove-label "FIXME-Link-To-Issue"
             fi
           fi
           
           MERGE_CONFLICTS=$(jq '.mergeable == "CONFLICTING"' <<< "$PR_DATA")
           if [[ "$MERGE_CONFLICTS" == "true" ]]; then
-            gh pr edit $PR_NO --add-label "FIXME-Merge-Conflicts" || true
+            gh pr edit "$PR_NO" --add-label "FIXME-Merge-Conflicts" || true
             FAILED="true"
           else
             if [[ -n "${labels["FIXME-Merge-Conflicts"]+set}" ]]; then
-              gh pr edit $PR_NO --remove-label "FIXME-Merge-Conflicts"
+              gh pr edit "$PR_NO" --remove-label "FIXME-Merge-Conflicts"
             fi
           fi
           
           REVIEW_STATE=$(jq '.reviewDecision' <<< "$PR_DATA")
           if [[ "$REVIEW_STATE" == "CHANGES_REQUESTED" ]]; then
-            gh pr edit $PR_NO --add-label "FIXME-Address-CR" || true
+            gh pr edit "$PR_NO" --add-label "FIXME-Address-CR" || true
             FAILED="true"
           fi
           
           CONTAINS_PACKAGE_LOCK=$(jq '.files[].path | select(. == "frontend/package-lock.json") | length' <<< "$PR_DATA")
           CONTAINS_PACKAGE_JSON=$(jq '.files[].path | select(. == "frontend/package.json") | length' <<< "$PR_DATA")
           if (( CONTAINS_PACKAGE_LOCK > 0 && CONTAINS_PACKAGE_JSON == 0 )); then
-            gh pr edit $PR_NO --add-label "FIXME-package-lock.json" || true
+            gh pr edit "$PR_NO" --add-label "FIXME-package-lock.json" || true
             FAILED="true"
           else
             if [[ -n "${labels["FIXME-Update-Package-Lock"]+set}" ]]; then
-              gh pr edit $PR_NO --remove-label "FIXME-package-lock.json"
+              gh pr edit "$PR_NO" --remove-label "FIXME-package-lock.json"
             fi
           fi
           
           if [[ "FAILED" != "false" && -n "${labels["Ready-For-Staff"]+set}" ]]; then
-            gh pr edit $PR_NO --remove-label "Ready-For-Staff"
+            gh pr edit "$PR_NO" --remove-label "Ready-For-Staff"
           fi
