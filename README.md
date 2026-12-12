@@ -130,6 +130,15 @@ Each workflow starts with a comment showing an example invocation.
 * `34-frontend-main-mutation-testing.yml`: runs Stryker on main with `--incremental`, starting from
   the results of the newest finished run on main (passed or failed), so that a push only re-tests
   what it changed; publishes the report to `stryker/`.
+* `40-check-production-build.yml`: builds the application the way Dokku does, with
+  `PRODUCTION=true`, so that the frontend goes into the jar. If it fails, so will a deployment.
+* `41-integration.yml`: runs the integration tests, including those that drive a browser with
+  Playwright. The variable `PLAYWRIGHT_RUNS_ON` of the calling repo or its organization can pin the
+  runner. `proj-ta-apply` runs its tests in shards, with a local copy of this workflow.
+* `46-tag-docker-image.yml`: builds the Docker image of the calling repo and publishes it to the
+  GitHub Container registry, tagged with the commit and with the branch or the pull request. The
+  wrapper for pushes to main, `48-tag-docker-image-main.yml`, passes `CACHE: registry`, and deploys
+  the image (the output `image`) in a second job.
 * `53-chromatic-main-branch.yml` and `55-chromatic-pr.yml`: run [Chromatic](https://www.chromatic.com/)
   on the Storybook in `frontend/` (for pushes to main, and for each pull request) and publish a
   redirect page to the repo's GitHub Pages site (`chromatic/` for main, `prs/<N>/chromatic/` for
@@ -150,6 +159,12 @@ Each workflow starts with a comment showing an example invocation.
   `frontend/chromatic.config.json`, because a repo that was made from another one has that other
   repo's file.
   These replace the local copies of the two workflows that each project repo used to carry.
+* `96-copy-labels.yml`: copies the labels of `ucsb-cs156/labelmaker` to the calling repo.
+* `99-copy-issues.yml`: copies issues from a project's repo to the repo of a team: all open issues
+  with the label of the quarter (wrapper `99`), or one issue by number (wrapper `98`). The project
+  is worked out from the name of the team's repo, so the wrappers are the same in every project.
+  Issues that the team's repo already has are left out, so it can be run again. The work is done by
+  `python/copy_issues.py` (tests in `python/test_copy_issues.py`).
 * `110-release-autograder.yml`: builds the Gradescope `<assignment>-Autograder-<tag>.zip` of an
   autograder repository (jpa00, jpa01, jpa02, jpa03, team01, team02, ...) and attaches it to the
   GitHub release for the pushed tag.

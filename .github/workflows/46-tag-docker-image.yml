@@ -1,0 +1,120 @@
+# Example wrapper, .github/workflows/46-tag-docker-image.yml in a project repo, for pull
+# requests:
+#
+#   name: "46-tag-docker-image"
+#   on:
+#     workflow_dispatch:
+#     pull_request:
+#   concurrency:
+#     group: ${{ github.workflow }}-${{ github.ref }}
+#     cancel-in-progress: true
+#   permissions:
+#     contents: read
+#     packages: write
+#   jobs:
+#     docker-image:
+#       uses: ucsb-cs156/workflows/.github/workflows/46-tag-docker-image.yml@main
+#
+# The wrapper 48-tag-docker-image-main.yml, for pushes to main, calls this workflow with
+#
+#       with:
+#         CACHE: registry
+#
+# and deploys what it published in a second job, with
+#
+#       needs: docker-image
+#       ...
+#         docker_image: ${{ needs.docker-image.outputs.image }}
+
+name: "46-tag-docker-image: Publish the Docker image to the GitHub Container registry"
+
+# Builds the Dockerfile of the calling repository and pushes the image to
+# ghcr.io/<owner>/<repository>, tagged with the commit (sha-<commit>) and with the branch
+# (main) or the pull request (pr-12).
+
+on:
+  workflow_call:
+    inputs:
+      CACHE:
+        description: "Where the layers of earlier builds come from. gha (default): GitHub's Actions cache, read and written. registry: the tag buildcache of the image, which only a run on the default branch writes."
+        required: false
+        type: string
+        default: gha
+      TIMEOUT:
+        required: false
+        type: number
+        default: 60
+    outputs:
+      image:
+        description: "The image that was published, e.g. ghcr.io/ucsb-cs156/proj-courses:main"
+        value: ${{ jobs.publish-docker-image.outputs.image }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish-docker-image:
+    # 00-all-checks-pass.yml knows this name: it does not count it as a failure when a newer
+    # run cancels this check.  Change both together.
+    name: Publish Docker Image
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.TIMEOUT }}
+    outputs:
+      image: ${{ steps.settings.outputs.image }}:${{ steps.meta.outputs.version }}
+    steps:
+      - name: Work out the name of the image and the cache
+        id: settings
+        env:
+          CACHE: ${{ inputs.CACHE }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}" # the registry wants lower case
+          case "${CACHE}" in
+            gha)
+              from="type=gha"
+              to="type=gha,mode=max"
+              ;;
+            registry)
+              from="type=registry,ref=${image}:buildcache"
+              to=""
+              if [ "${GITHUB_REF}" = "refs/heads/${DEFAULT_BRANCH}" ]; then to="${from},mode=max"; fi
+              ;;
+            *)
+              echo "::error::CACHE must be gha or registry, not '${CACHE}'."
+              exit 1
+              ;;
+          esac
+          {
+            echo "image=${image}"
+            echo "cache-from=${from}"
+            echo "cache-to=${to}"
+          } | tee -a "$GITHUB_OUTPUT"
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Log in to the Container registry
+        uses: docker/login-action@v4.2.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Extract metadata (tags, labels) for Docker
+        id: meta
+        uses: docker/metadata-action@v6.1.0
+        with:
+          images: ${{ steps.settings.outputs.image }}
+          tags: |
+            type=ref,event=branch
+            type=sha,format=long
+            type=ref,event=pr
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Build and push Docker images
+        uses: docker/build-push-action@v7.2.0
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: ${{ steps.settings.outputs.cache-from }}
+          cache-to: ${{ steps.settings.outputs.cache-to }}

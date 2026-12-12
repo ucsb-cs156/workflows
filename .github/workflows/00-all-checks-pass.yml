@@ -40,7 +40,8 @@ jobs:
             log "raw_data=$raw_data1"
             head_sha=$(echo "$raw_data1" | jq -r '.head.sha' --)
             log "head_sha=$head_sha"
-            statuses=$(gh api "repos/$repo/commits/$head_sha/check-runs" --jq '.check_runs' )
+            # All pages: one page has at most 100 checks, and 30 if we do not ask for more
+            statuses=$(gh api --paginate "repos/$repo/commits/$head_sha/check-runs?per_page=100" --jq '.check_runs[]' | jq --slurp '.')
             log "statuses=$statuses"
             statuses_summarized=$(echo "$statuses" | jq '[.[] | select(.name != "enforce" and .name != "enforce / enforce")] | map({name: .name, status: .status, conclusion: .conclusion})')
             log "statuses_summarized=$statuses_summarized"
@@ -63,13 +64,15 @@ jobs:
           #     run can be cancelled by another run for the same ref/SHA.  Any
           #     real problem that would make the docker build fail also fails
           #     other checks (e.g. the smoke test), so a cancellation here is
-          #     not a reason to block the PR.
+          #     not a reason to block the PR.  The name is "<job> / Publish Docker
+          #     Image" in a repo whose wrapper calls the central workflow 46
+          #     (ucsb-cs156/workflows#124).
           failed_checks=$(echo "$statuses" | jq '
             [ .[]
               | select(.name != "enforce" and .name != "enforce / enforce")
               | select(.conclusion != "success")
               | select((.name == "deploy" and .conclusion == "skipped") | not)
-              | select((.name == "Publish Docker Image" and .conclusion == "cancelled") | not)
+              | select(((.name | test("(^| / )Publish Docker Image$")) and .conclusion == "cancelled") | not)
               | {name: .name, status: .status, conclusion: .conclusion}
             ]')
           failed=$(echo "$failed_checks" | jq 'length')

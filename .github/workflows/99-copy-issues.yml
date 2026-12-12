@@ -1,0 +1,86 @@
+# Copies issues from a project's source repository to a team's repository.  Example wrapper,
+# .github/workflows/99-copy-issues.yml in a project repo, for all the open issues with the
+# label of the quarter:
+#
+#   name: "99 - Copy issues from starter repo"
+#   on:
+#     workflow_dispatch:
+#   permissions:
+#     contents: read
+#     issues: write
+#   jobs:
+#     copy-issues:
+#       uses: ucsb-cs156/workflows/.github/workflows/99-copy-issues.yml@main
+#       with:
+#         LABEL: ${{ vars.QXX }}
+#
+# and 98-copy-issue-by-number.yml, for one issue:
+#
+#   on:
+#     workflow_dispatch:
+#       inputs:
+#         issue_number:
+#           type: number
+#           required: true
+#           description: number of the issue in the starter repo
+#   ...
+#       with:
+#         ISSUE_NUMBER: ${{ inputs.issue_number }}
+
+name: "99 - Copy issues from starter repo"
+
+# The source is ucsb-cs156/<name of the calling repository without the quarter and the team>:
+# ucsb-cs156-f26/proj-courses-f26-01 gets the issues of ucsb-cs156/proj-courses.  Pass
+# SOURCE_REPO for another one.
+#
+# Pass LABEL or ISSUE_NUMBER.  With LABEL, an issue whose title the calling repository has
+# already is left out, so that the workflow can be run again: after a failure, or when there
+# are new issues.  With ISSUE_NUMBER, the issue is always created, with a comment that links to
+# the original.
+#
+# The work is done by python/copy_issues.py (tests: python/test_copy_issues.py).
+
+on:
+  workflow_call:
+    inputs:
+      LABEL:
+        description: "Copy all open issues with this label."
+        required: false
+        type: string
+        default: ''
+      ISSUE_NUMBER:
+        description: "Copy the open issue with this number."
+        required: false
+        type: number
+        default: 0
+      SOURCE_REPO:
+        description: "owner/name of the repository to copy from. Default: worked out from the name of the calling repository."
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  copy-issues:
+    name: Copy issues
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout ucsb-cs156/workflows scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ucsb-cs156/workflows
+          ref: main
+          sparse-checkout: python
+      - name: Copy the issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABEL: ${{ inputs.LABEL }}
+          ISSUE_NUMBER: ${{ inputs.ISSUE_NUMBER }}
+          SOURCE_REPO: ${{ inputs.SOURCE_REPO }}
+        run: |
+          python3 python/copy_issues.py --target "${GITHUB_REPOSITORY}" --source "${SOURCE_REPO}" \
+            --label "${LABEL}" --number "${ISSUE_NUMBER}"
