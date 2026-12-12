@@ -197,7 +197,7 @@ jobs:
          cache-dependency-path: 'pom.xml' 
   
     - name: Build javadoc
-      run: mvn -ntp -B -DskipTests javadoc:javadoc
+      run: mvn -ntp -B -DskipTests org.apache.maven.plugins:maven-javadoc-plugin:javadoc
 
     - name: Upload to artifacts
       uses: actions/upload-artifact@v7
@@ -306,7 +306,7 @@ jobs:
       continue-on-error: true
       env:
         TEST_PROPERTIES: ${{ secrets.TEST_PROPERTIES }}
-      run: mvn -ntp -B test jacoco:report verify
+      run: mvn -ntp -B test org.jacoco:jacoco-maven-plugin:report verify
 
     # The script that reads the report's score, for the step below
     # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
@@ -422,7 +422,7 @@ jobs:
       continue-on-error: true
       env:
         TEST_PROPERTIES: ${{ secrets.TEST_PROPERTIES }}
-      run: mvn -ntp -B test pitest:mutationCoverage -DmutationThreshold=100 
+      run: mvn -ntp -B test org.pitest:pitest-maven:mutationCoverage -DmutationThreshold=100 
 
     # The script that reads the report's score, for the step below
     # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
@@ -919,7 +919,7 @@ jobs:
          cache-dependency-path: 'pom.xml' 
 
     - name: Build javadoc
-      run: mvn -ntp -B -DskipTests javadoc:javadoc
+      run: mvn -ntp -B -DskipTests org.apache.maven.plugins:maven-javadoc-plugin:javadoc
  
     - name: Upload javadoc to Artifacts
       if: always() # always upload artifacts, even if tests fail
@@ -1062,7 +1062,7 @@ jobs:
       continue-on-error: true
       env:
         TEST_PROPERTIES: ${{ secrets.TEST_PROPERTIES }}
-      run: mvn -ntp -B test jacoco:report verify
+      run: mvn -ntp -B test org.jacoco:jacoco-maven-plugin:report verify
 
     # The script that reads the report's score, for the step below
     # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
@@ -1193,7 +1193,7 @@ jobs:
       continue-on-error: true
       env:
         TEST_PROPERTIES: ${{ secrets.TEST_PROPERTIES }}
-      run: mvn -ntp -B test pitest:mutationCoverage -DmutationThreshold=100 
+      run: mvn -ntp -B test org.pitest:pitest-maven:mutationCoverage -DmutationThreshold=100 
 
     # The script that reads the report's score, for the step below
     # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing

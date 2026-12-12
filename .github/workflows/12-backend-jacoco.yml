@@ -56,7 +56,7 @@ jobs:
   
     - name: Build with Maven
       id: maven
-      run: mvn -ntp -B test jacoco:report verify
+      run: mvn -ntp -B test org.jacoco:jacoco-maven-plugin:report verify
 
     # The script that reads the report's score, for the step below
     # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing

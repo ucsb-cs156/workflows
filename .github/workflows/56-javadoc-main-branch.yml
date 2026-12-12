@@ -28,7 +28,7 @@ jobs:
          cache: 'maven'
          cache-dependency-path: 'pom.xml' 
     - name: Build javadoc
-      run: mvn -ntp -B -DskipTests javadoc:javadoc
+      run: mvn -ntp -B -DskipTests org.apache.maven.plugins:maven-javadoc-plugin:javadoc
 
     - name: Deploy 🚀    
       if: always() # always upload artifacts, even if tests fail
