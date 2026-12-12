@@ -67,12 +67,17 @@ jobs:
           #     not a reason to block the PR.  The name is "<job> / Publish Docker
           #     Image" in a repo whose wrapper calls the central workflow 46
           #     (ucsb-cs156/workflows#124).
+          #   - "copilot" with any conclusion: this is the session of GitHub's Copilot
+          #     cloud agent, not a check of the code.  It fails when the session
+          #     crashes, and is cancelled when somebody stops it
+          #     (ucsb-cs156/workflows#128).
           failed_checks=$(echo "$statuses" | jq '
             [ .[]
               | select(.name != "enforce" and .name != "enforce / enforce")
               | select(.conclusion != "success")
               | select((.name == "deploy" and .conclusion == "skipped") | not)
               | select(((.name | test("(^| / )Publish Docker Image$")) and .conclusion == "cancelled") | not)
+              | select(.name != "copilot")
               | {name: .name, status: .status, conclusion: .conclusion}
             ]')
           failed=$(echo "$failed_checks" | jq 'length')
