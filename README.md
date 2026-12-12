@@ -177,7 +177,8 @@ Each workflow starts with a comment showing an example invocation.
   These replace the local copies of the two workflows that each project repo used to carry.
 * `96-copy-labels.yml`: copies the labels of `ucsb-cs156/labelmaker` to the calling repo.
 * `99-copy-issues.yml`: copies issues from a project's repo to the repo of a team: all open issues
-  with the label of the quarter (wrapper `99`), or one issue by number (wrapper `98`). The project
+  with the label of the quarter (wrapper `99`), or one issue by number (wrapper `98`). Their open
+  sub-issues are copied too, and become sub-issues of the copied parent. The project
   is worked out from the name of the team's repo, so the wrappers are the same in every project.
   Issues that the team's repo already has are left out, so it can be run again. The work is done by
   `python/copy_issues.py` (tests in `python/test_copy_issues.py`).

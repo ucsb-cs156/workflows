@@ -38,18 +38,22 @@ name: "99 - Copy issues from starter repo"
 # are new issues.  With ISSUE_NUMBER, the issue is always created, with a comment that links to
 # the original.
 #
+# The open sub-issues are copied too, at every level and with or without the label, and each copy
+# becomes a sub-issue of the copy of its parent.  In a second run, sub-issues that are there
+# already are put under their parent, unless the team has given them another one.
+#
 # The work is done by python/copy_issues.py (tests: python/test_copy_issues.py).
 
 on:
   workflow_call:
     inputs:
       LABEL:
-        description: "Copy all open issues with this label."
+        description: "Copy all open issues with this label, and their open sub-issues."
         required: false
         type: string
         default: ''
       ISSUE_NUMBER:
-        description: "Copy the open issue with this number."
+        description: "Copy the open issue with this number, and its open sub-issues."
         required: false
         type: number
         default: 0
