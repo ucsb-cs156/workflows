@@ -56,4 +56,4 @@ jobs:
     - name: Build with Maven
       env:
         PRODUCTION: true
-      run: mvn -ntp -B -DskipTests clean dependency:list install
+      run: mvn -ntp -B -DskipTests clean org.apache.maven.plugins:maven-dependency-plugin:list install

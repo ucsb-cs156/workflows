@@ -59,4 +59,4 @@ jobs:
         # Some projects do not start without a WEBHOOK_SECRET; its value does not matter here.
         WEBHOOK_SECRET=$(openssl rand -base64 32)
         export WEBHOOK_SECRET
-        INTEGRATION=true mvn -ntp -B test-compile failsafe:integration-test failsafe:verify
+        INTEGRATION=true mvn -ntp -B test-compile org.apache.maven.plugins:maven-failsafe-plugin:integration-test org.apache.maven.plugins:maven-failsafe-plugin:verify

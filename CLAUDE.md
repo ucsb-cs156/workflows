@@ -29,3 +29,11 @@ The repositories of student teams, in one GitHub organization per quarter (for e
 `ucsb-cs156-f26`), are copies of the clients and call the workflows here in the same way.
 They are not in this list: they get changes from `main` here, but no issues or pull
 requests.
+
+## Maven commands
+
+Write the goals with the full name of the plugin:
+`org.springframework.boot:spring-boot-maven-plugin:run`, not `spring-boot:run`. With a short
+name, the Maven on `ubuntu-latest` asks Maven Central for 13 lists of plugins in each run, also
+in projects that have Google's mirror, and that fails or takes minutes when Central answers
+429 (#126).
