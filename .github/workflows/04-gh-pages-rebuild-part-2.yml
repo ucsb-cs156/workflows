@@ -21,6 +21,9 @@ name: "04-gh-pages-rebuild-part-2"
 #     then only when Chromatic makes a build).  Where this run has no new page,
 #     the one already on the branch is published again unchanged, so that a
 #     reset does not remove it.  See ucsb-cs156/workflows#66.
+#   * Part 1 builds the Storybooks that the site hosts itself only for branches
+#     that have workflow 52 (main) or 54 (a PR).  When it made none at all, the
+#     summary has no column for them.  See ucsb-cs156/workflows#119.
 #
 # The wrapper should call this workflow with `if: ${{ !cancelled() }}`, so that
 # a failure or a timeout in one build job of part 1 does not keep the reports
@@ -254,12 +257,17 @@ jobs:
             reports+=("${report}")
           fi
         done
+        # The Storybooks that the site hosts itself: only when this run has any.
+        if compgen -G 'rebuild-artifacts/*i-storybook' > /dev/null; then
+          reports+=(i-storybook)
+        fi
 
         published=0
         failed_no_report=0
         not_built=0
         kept=0
         no_page=0
+        no_storybook=0
         missing=() # one entry per row of the table that lacks a report
 
         # keep_chromatic <site folder prefix>: copy the Chromatic page that is
@@ -309,6 +317,9 @@ jobs:
                 no_page=$((no_page + 1))
                 line+=" no page |"
               fi
+            elif [ "${report}" = i-storybook ]; then
+              no_storybook=$((no_storybook + 1))
+              line+=" none |"
             else
               row_missing+=("${folder}")
               not_built=$((not_built + 1))
@@ -326,11 +337,14 @@ jobs:
 
         header="| |"
         rule="|---|"
-        built_reports=0 # the reports that part 1 always builds: all but chromatic
+        built_reports=0 # the reports that part 1 always builds: all but chromatic and storybook
         for report in "${reports[@]}"; do
           header+=" ${report#?-} |"
           rule+="---|"
-          if [ "${report}" != b-chromatic ]; then built_reports=$((built_reports + 1)); fi
+          case "${report}" in
+            b-chromatic|i-storybook) ;;
+            *) built_reports=$((built_reports + 1)) ;;
+          esac
         done
         {
           echo "### What this rebuild publishes"
@@ -375,7 +389,13 @@ jobs:
         if [ "$((kept + no_page))" -gt 0 ]; then
           {
             echo ""
-            echo "In the chromatic column, **kept** means that this run made no new Chromatic page, so the one already on the site is published again unchanged. **no page** means that the site has none for that branch; workflow 53 (main) or 55 (a PR) publishes one on the next frontend push."
+            echo "In the chromatic column, **kept** means that this run made no new Chromatic page, so the one already on the site is published again unchanged. **no page** means that the site has none for that branch; workflow 53 publishes one for main on the next frontend push, and 55 for a PR when it runs."
+          } >> "${GITHUB_STEP_SUMMARY}"
+        fi
+        if [ "${no_storybook}" -gt 0 ]; then
+          {
+            echo ""
+            echo "In the storybook column, **none** means that this run has no Storybook for that branch: it did not build, or the branch does not have workflow 52 (main) or 54 (a PR) yet."
           } >> "${GITHUB_STEP_SUMMARY}"
         fi
         echo "Reports to publish: ${published}. Not built: ${not_built}. Chromatic pages kept: ${kept}."

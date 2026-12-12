@@ -12,10 +12,17 @@ name: "02-gh-pages-rebuild"
 #   main  run Chromatic for main only
 #   all   run Chromatic for main and for each open PR
 #
-# The Chromatic pages on the site are links to builds that Chromatic keeps, and
-# workflows 53 and 55 refresh them on every frontend push.  Running Chromatic
-# here can cost snapshots, so it is for the rare case where those pages are
-# missing and cannot wait for the next push.  See ucsb-cs156/workflows#66.
+# The Chromatic pages on the site are links to builds that Chromatic keeps.
+# Workflow 53 refreshes them when the frontend changes on main, and 55 when it
+# runs on a pull request.  Running Chromatic here can cost snapshots, so it is for
+# the rare case where those pages are missing and cannot wait for that.  See
+# ucsb-cs156/workflows#66.
+#
+# The Storybooks that the site hosts itself (workflows 52 and 54,
+# ucsb-cs156/workflows#119) come from the accessibility jobs, which build the
+# Storybook anyway.  Only for branches that have the wrapper of 52 (main) or 54 (a
+# PR): the change that adds it also makes the stories work in a subfolder of a
+# site, and without that no story would render.
 #
 # Example wrapper, .github/workflows/02-gh-pages-rebuild.yml in a project repo:
 #
@@ -803,7 +810,7 @@ jobs:
         overwrite: true
 
   build-accessibility-main:
-    name: h - Accessibility (main)
+    name: h - Accessibility, and i - Storybook (main)
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.TIMEOUT_ACCESSIBILITY }}
     needs: [initialize]
@@ -834,6 +841,14 @@ jobs:
     - name: Build the Storybook
       working-directory: ./frontend
       run: npx storybook build --disable-telemetry --output-dir "${RUNNER_TEMP}/storybook"
+    # What workflow 52 publishes; see the comment at the top of this file.
+    - name: Upload the Storybook to Artifacts
+      if: ${{ hashFiles('.github/workflows/52-storybook-main-branch.yml') != '' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: i-storybook
+        path: ${{ runner.temp }}/storybook
+        overwrite: true
     # Below ACCESSIBILITY_MIN_PASSING, the step fails and the report is marked as
     # failed, as in workflow 38; the job goes on, so that the report is
     # published.
@@ -1607,7 +1622,7 @@ jobs:
         overwrite: true
 
   h-build-accessibility-for-each-pr:
-    name: h - Accessibility (${{ matrix.value.number }}, ${{ matrix.value.headRefName }})
+    name: h - Accessibility, and i - Storybook (${{ matrix.value.number }}, ${{ matrix.value.headRefName }})
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.TIMEOUT_ACCESSIBILITY }}
     if: ${{ inputs.FRONTEND && needs.initialize.outputs.pull_requests != '[]' && needs.initialize.outputs.pull_requests != '' }}
@@ -1649,6 +1664,14 @@ jobs:
     - name: Build the Storybook
       working-directory: ./frontend
       run: npx storybook build --disable-telemetry --output-dir "${RUNNER_TEMP}/storybook"
+    # What workflow 54 publishes; see the comment at the top of this file.
+    - name: Upload the Storybook to Artifacts
+      if: ${{ hashFiles('.github/workflows/54-storybook-pr.yml') != '' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: prs-${{ matrix.value.number }}-i-storybook
+        path: ${{ runner.temp }}/storybook
+        overwrite: true
     # As in build-accessibility-main above.
     - name: Check each story against WCAG 2.1, Levels A and AA (see workflow 38)
       id: scan
