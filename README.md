@@ -121,6 +121,22 @@ Each workflow starts with a comment showing an example invocation.
   page its ✅ or ❌ and the coverage as a whole percent (#114). The work is done by
   `python/storybook_coverage.py` (tests in `python/test_storybook_coverage.py`, run by
   `121-python-unit-tests.yml`).
+* `38-frontend-accessibility.yml`: builds the Storybook in `frontend/` and checks every story
+  against the rules of [WCAG 2.1](https://www.w3.org/TR/WCAG21/), Levels A and AA, that can be
+  tested automatically; that is the level that
+  [UC policy](https://digitalaccessibility.ucop.edu/frequently-asked-questions/index.html) requires.
+  It uses only free and open source tools (axe-core, Pa11y CI and pa11y-ci-reporter-html), and
+  needs no server, login or token. The report of the violations goes to the repo's GitHub Pages
+  site (`accessibility/` for main, `prs/<N>/accessibility/` for PRs; the caller must grant
+  `contents: write`), and a table of the rules that were broken to the job summary. Report-only by
+  default; pass `min_passing` (a percentage, like `min_coverage` of `37`) to make it fail when
+  fewer stories than that are free of violations. A repo that sets `min_passing` should pass the
+  same number to `02` as `ACCESSIBILITY_MIN_PASSING`. The index page has an Accessibility column
+  once a site has such a report (#120). A clean report is not proof of conformance: automated
+  checks find only some kinds of problems, and only in pages and components that have a story. The
+  scan is in `accessibility/` (tests in `accessibility/test`, run by
+  `129-test-accessibility-scan.yml`); to run it on your own computer, with Chrome and a Storybook
+  that you built: `accessibility/scan.sh <folder of the built Storybook> <folder for the report>`.
 * `33-frontend-pr-mutation-testing.yml`: runs Stryker on the frontend source files that a pull
   request changed (JavaScript and TypeScript under `frontend/src/main`, plus the source files of
   changed tests) and publishes the report to `prs/<N>/stryker/` on the repo's GitHub Pages site,

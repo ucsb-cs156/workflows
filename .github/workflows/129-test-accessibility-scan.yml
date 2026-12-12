@@ -1,0 +1,55 @@
+name: "129-test-accessibility-scan: the scan finds what it should, with the runner's Chrome"
+
+# Tests accessibility/, the scan behind 38-frontend-accessibility.yml and the two
+# accessibility jobs of 02-gh-pages-rebuild.yml (ucsb-cs156/workflows#120).
+#
+# accessibility/test has unit tests of the report, and runs the whole scan on a small
+# stand-in for a Storybook, whose stories are: a clean one, some that break one rule
+# each, one with a problem that is not part of WCAG, one that axe cannot decide, and
+# one that never renders.
+#
+# The report of that scan is kept as the artifact "accessibility-report" of the run:
+# download it and open index.html to see what a report looks like.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'accessibility/**'
+      - '.github/workflows/38-frontend-accessibility.yml'
+      - '.github/workflows/129-test-accessibility-scan.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'accessibility/**'
+      - '.github/workflows/129-test-accessibility-scan.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit tests, and a scan of a small Storybook
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24 # what the project repos use
+
+      # scan.sh installs its own packages when they are not there, as it does for a
+      # project repo, and uses the Chrome of the runner.  This scan comes first, so that
+      # both are tested.
+      - name: Scan the small Storybook
+        run: accessibility/scan.sh accessibility/test/storybook accessibility-report
+
+      - name: Run the tests
+        working-directory: accessibility
+        run: npm test
+
+      - name: Keep the report
+        uses: actions/upload-artifact@v7
+        with:
+          name: accessibility-report
+          path: accessibility-report

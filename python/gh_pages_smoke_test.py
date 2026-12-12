@@ -116,6 +116,12 @@ KINDS = (
         any_of=("Storybook coverage report for",),
     ),
     Kind(
+        "accessibility",
+        ("accessibility",),
+        "an accessibility report",
+        any_of=("Accessibility Report Summary",),
+    ),
+    Kind(
         "chromatic storybook",
         ("chromatic",),
         "a page that forwards to a Storybook on chromatic.com",

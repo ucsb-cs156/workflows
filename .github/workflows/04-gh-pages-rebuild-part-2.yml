@@ -245,7 +245,8 @@ jobs:
         # the pitest and stryker history files, are not published.
         reports=()
         for entry in a-javadoc:backend b-chromatic:frontend c-jacoco:backend d-pitest:backend \
-                     e-coverage:frontend f-stryker:frontend g-storybook-coverage:frontend; do
+                     e-coverage:frontend f-stryker:frontend g-storybook-coverage:frontend \
+                     h-accessibility:frontend; do
           report=${entry%%:*}
           side=${entry##*:}
           if { [ "${side}" = backend ] && [ "${BACKEND}" = true ]; } ||
