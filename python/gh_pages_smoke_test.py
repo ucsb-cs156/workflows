@@ -121,6 +121,14 @@ KINDS = (
         "an accessibility report",
         any_of=("Accessibility Report Summary",),
     ),
+    # The Storybook that the site hosts itself (workflows 52 and 54).  This sees only
+    # that it is one, and not whether its stories render.
+    Kind(
+        "storybook",
+        ("storybook",),
+        "a Storybook",
+        any_of=("sb-manager/runtime.js",),
+    ),
     Kind(
         "chromatic storybook",
         ("chromatic",),

@@ -73,7 +73,8 @@ Each workflow starts with a comment showing an example invocation.
   `RESET_GH_PAGES: true`, part 2's commit also removes everything that the run did not build.
   Chromatic is not run unless the caller passes `CHROMATIC: main` or `CHROMATIC: all` (main and
   each open pull request), because it can cost snapshots; part 2 keeps the Chromatic pages that
-  workflows 53 and 55 have already published. The
+  workflows 53 and 55 have already published. The Storybooks of `52` and `54` are part of the
+  rebuild for each branch that has the wrapper of those workflows. The
   wrapper should call part 2 with `if: ${{ !cancelled() }}`, so that one failed or timed-out build
   does not keep the other reports from being published (example at the top of `02`).
   `123-test-gh-pages-rebuild.yml` tests part 2 against scratch branches of this repo.
@@ -155,8 +156,15 @@ Each workflow starts with a comment showing an example invocation.
   GitHub Container registry, tagged with the commit and with the branch or the pull request. The
   wrapper for pushes to main, `48-tag-docker-image-main.yml`, passes `CACHE: registry`, and deploys
   the image (the output `image`) in a second job.
+* `52-storybook-main-branch.yml` and `54-storybook-pr.yml`: build the Storybook in `frontend/` and
+  publish it to the repo's GitHub Pages site (`storybook/` for main, `prs/<N>/storybook/` for PRs;
+  the caller must grant `contents: write`). This costs nothing and needs no token, so it runs on
+  every push. Before a project adds the wrappers, its stories must work in a subfolder of a site:
+  the comment at the top of `52` says what to change in `frontend/.storybook/preview.jsx`. Once a
+  site has such a Storybook, the index page has a column for it (#119).
 * `53-chromatic-main-branch.yml` and `55-chromatic-pr.yml`: run [Chromatic](https://www.chromatic.com/)
-  on the Storybook in `frontend/` (for pushes to main, and for each pull request) and publish a
+  on the Storybook in `frontend/` (`53` for pushes to main; `55` for a pull request, started by hand
+  on its branch when it is ready for code review, see #119) and publish a
   redirect page to the repo's GitHub Pages site (`chromatic/` for main, `prs/<N>/chromatic/` for
   PRs). The caller passes the `CHROMATIC_PROJECT_TOKEN` secret and must grant `contents: write`.
   Chromatic bills per snapshot, so both use TurboSnap by default: only the stories that a change
@@ -165,11 +173,15 @@ Each workflow starts with a comment showing an example invocation.
   story imports but that change how stories render (default `frontend/public/**`).
   `FORCE_REBUILD: true` (from a "Force rebuild" checkbox) makes Chromatic build a commit again
   that it has already built, with TurboSnap left on; Chromatic turns TurboSnap off for such a
-  rebuild, so it can capture every story. A manual run of `55` publishes to the folder of the open
-  pull request of the branch it was started on; its wrapper grants `pull-requests: read` for that.
+  rebuild, so it can capture every story. A run of `55` publishes to the folder of the open
+  pull request of the branch it was started on, and gives that pull request the label "Chromatic
+  Has Run"; its wrapper grants `pull-requests: write` for that. Started on main, it stops with an
+  error before Chromatic runs. The label says that Chromatic has run at least once, not that it has
+  run on the newest commit. A wrapper that still has a `pull_request` trigger and grants only
+  `pull-requests: read` keeps working, without the label.
   When no story is affected, Chromatic makes no build, and the published pages are left as they
-  are. If the site then has no pages for main, or pages that lead nowhere, `53` publishes fallback
-  pages: one forwards to the latest Storybook that Chromatic has for the branch
+  are. If the site then has no pages for main or for the pull request, or pages that lead nowhere,
+  fallback pages are published: one forwards to the latest Storybook that Chromatic has for main
   (`https://<branch>--<app id>.chromatic.com`), the other to the build whose results Chromatic
   carried over. The app id comes from the diagnostics file that Chromatic writes in the run, not from
   `frontend/chromatic.config.json`, because a repo that was made from another one has that other

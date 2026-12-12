@@ -125,6 +125,10 @@ jobs:
           page main/g-storybook-coverage/index.html
           page main/h-accessibility/index.html
           page main/h-accessibility/pages-homepage-default.html
+          # main: its own Storybook; the PR's branch has no workflow 54, so there is none
+          # (ucsb-cs156/workflows#119)
+          page main/i-storybook/index.html
+          page main/i-storybook/assets/Example.stories-0a1b2c3d.js
           page main/history/stryker-incremental-main.json
           page pr/a-javadoc/index.html
           page pr/d-pitest/index.html
@@ -190,6 +194,11 @@ jobs:
         with:
           name: h-accessibility
           path: main/h-accessibility
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: i-storybook
+          path: main/i-storybook
           overwrite: true
       - uses: actions/upload-artifact@v7
         with:
@@ -333,6 +342,8 @@ jobs:
             new "${s}" accessibility/index.html
             new "${s}" accessibility/pages-homepage-default.html
             new "${s}" accessibility/report-result.json
+            new "${s}" storybook/index.html
+            new "${s}" storybook/assets/Example.stories-0a1b2c3d.js
 
             # the index page: the docs-index folder of this repository, at the
             # commit under test, with the settings that the page needs
@@ -383,6 +394,7 @@ jobs:
               new "${s}" "prs/${PR}/accessibility/report-result.json"
               gone "${s}" "prs/${PR}/accessibility/index.html"
               gone "${s}" "prs/${PR}/storybook-coverage"
+              gone "${s}" "prs/${PR}/storybook"
               # no new Chromatic page for the PR: the old one is kept, reset or not
               old "${s}" "prs/${PR}/chromatic/index.html"
               old "${s}" "prs/${PR}/chromatic/build.html"
