@@ -1,0 +1,40 @@
+# Example wrapper, .github/workflows/96-copy-labels.yml in a project repo:
+#
+#   name: "96 - Copy labels"
+#   on:
+#     workflow_dispatch:
+#   permissions:
+#     issues: write
+#   jobs:
+#     copy-labels:
+#       uses: ucsb-cs156/workflows/.github/workflows/96-copy-labels.yml@main
+
+name: "96 - Copy labels"
+
+# Creates the labels of SOURCE_REPO in the calling repository.  A label that is already there
+# stays as it is.
+
+on:
+  workflow_call:
+    inputs:
+      SOURCE_REPO:
+        required: false
+        type: string
+        default: ucsb-cs156/labelmaker
+
+permissions:
+  issues: write
+
+jobs:
+  copy-labels:
+    name: Copy labels
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Copy the labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REPO: ${{ inputs.SOURCE_REPO }}
+        run: |
+          gh label clone "${SOURCE_REPO}" --repo "${GITHUB_REPOSITORY}"
+          echo "Copied the labels of ${SOURCE_REPO}." >> "${GITHUB_STEP_SUMMARY}"

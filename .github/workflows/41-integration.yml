@@ -1,0 +1,62 @@
+# Example wrapper, .github/workflows/41-integration.yml in a project repo:
+#
+#   name: "41-integration: Integration tests"
+#   on:
+#     workflow_dispatch:
+#     pull_request:
+#       paths: [src/**, pom.xml, lombok.config, frontend/**, .github/workflows/41-integration.yml]
+#     push:
+#       branches: [main]
+#       paths: [src/**, pom.xml, lombok.config, frontend/**, .github/workflows/41-integration.yml]
+#   permissions:
+#     contents: read
+#   jobs:
+#     integration:
+#       uses: ucsb-cs156/workflows/.github/workflows/41-integration.yml@main
+#       with:
+#         JAVA_DISTRIBUTION: ${{ vars.JAVA_DISTRIBUTION || 'temurin' }}
+
+name: "41-integration: Integration tests"
+
+# Runs the integration tests (the classes that the failsafe plugin of the project's
+# pom.xml selects), including those that drive a browser with Playwright.
+
+on:
+  workflow_call:
+    inputs:
+      JAVA_DISTRIBUTION:
+        required: false
+        type: string
+        default: 'temurin'
+      TIMEOUT:
+        required: false
+        type: number
+        default: 10
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Playwright misbehaves on Ubuntu versions not yet in its version mapping (e.g. ubuntu-26.04).
+    # The PLAYWRIGHT_RUNS_ON variable of the calling repository or of its organization can pin the
+    # runner (e.g. ubuntu-24.04); if it is not set, fall back to ubuntu-latest.
+    runs-on: ${{ vars.PLAYWRIGHT_RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: ${{ inputs.TIMEOUT }}
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Set up Java (version from .java-version file)
+      uses: actions/setup-java@v6
+      with:
+        distribution: ${{ inputs.JAVA_DISTRIBUTION }}
+        java-version-file: ./.java-version
+        cache: 'maven'
+        cache-dependency-path: 'pom.xml'
+
+    - name: Run the integration tests with Maven
+      run: |
+        # Some projects do not start without a WEBHOOK_SECRET; its value does not matter here.
+        WEBHOOK_SECRET=$(openssl rand -base64 32)
+        export WEBHOOK_SECRET
+        INTEGRATION=true mvn -ntp -B test-compile failsafe:integration-test failsafe:verify
