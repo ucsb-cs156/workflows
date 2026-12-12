@@ -195,6 +195,20 @@ class ReportsTest(unittest.TestCase):
         self.write("index.html", "<html>something else</html>")
         self.assertIsNone(rs.score("storybook", self.folder))
 
+    def test_accessibility_is_the_share_of_stories_that_passed(self):
+        self.write("summary.json", '{"total": 129, "passes": 99, "notChecked": 0, "rules": []}')  # 76.7%
+        self.assertEqual(rs.score("accessibility", self.folder), "77")
+        self.write("summary.json", '{"total": 472, "passes": 471}')  # 99.8%
+        self.assertEqual(rs.score("accessibility", self.folder), "99")
+        self.write("summary.json", '{"total": 3, "passes": 3}')
+        self.assertEqual(rs.score("accessibility", self.folder), "100")
+
+    def test_accessibility_without_stories_or_numbers(self):
+        for text in ('{"total": 0, "passes": 0}', '{"total": 3}', "[]", "not json"):
+            with self.subTest(text=text):
+                self.write("summary.json", text)
+                self.assertIsNone(rs.score("accessibility", self.folder))
+
     def test_broken_files_give_no_number(self):
         self.write("jacoco.csv", "not,a,jacoco,file\n1,2,3,4\n")
         self.assertIsNone(rs.score("jacoco", self.folder))

@@ -30,6 +30,7 @@ REPORTS = {
     "chromatic/build.html": "chromatic-build.html",
     "stryker/mutation.html": "stryker.html",
     "storybook-coverage": "storybook-coverage.html",
+    "accessibility": "accessibility.html",
     "javadoc": "javadoc.html",
     "jacoco": "jacoco.html",
     "pitest": "pitest.html",
@@ -192,6 +193,7 @@ class KindOfTest(unittest.TestCase):
             "coverage": "coverage",
             "stryker/mutation.html": "stryker",
             "storybook-coverage": "storybook coverage",
+            "accessibility": "accessibility",
             "chromatic": "chromatic storybook",
             "chromatic/build.html": "chromatic build info",
         }

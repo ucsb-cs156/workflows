@@ -113,6 +113,15 @@ on:
         required: false
         type: number
         default: 0
+      ACCESSIBILITY_MIN_PASSING:
+        description: "The min_passing of workflow 38: an accessibility report with a smaller percentage of stories without a violation is marked as failed (0 to 100; default 0). Pass the same number as to workflow 38."
+        required: false
+        type: number
+        default: 0
+      TIMEOUT_ACCESSIBILITY:
+        required: false
+        type: number
+        default: 30
       RESET_GH_PAGES: # no longer used here: the reset happens in part 2. Kept so that existing callers keep working.
         required: false
         type: boolean
@@ -790,6 +799,92 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: g-storybook-coverage
+        path: ${{ env.destination }}
+        overwrite: true
+
+  build-accessibility-main:
+    name: h - Accessibility (main)
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.TIMEOUT_ACCESSIBILITY }}
+    needs: [initialize]
+    if: ${{inputs.FRONTEND}}
+    env:
+      destination: frontend/accessibility
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 1
+    - name: Checkout ucsb-cs156/workflows scripts
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: |
+          accessibility
+          python
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version-file: 'frontend/package.json'
+        cache: 'npm'
+        cache-dependency-path: frontend/package-lock.json
+    - run: npm ci
+      working-directory: ./frontend
+    - name: Build the Storybook
+      working-directory: ./frontend
+      run: npx storybook build --disable-telemetry --output-dir "${RUNNER_TEMP}/storybook"
+    # Below ACCESSIBILITY_MIN_PASSING, the step fails and the report is marked as
+    # failed, as in workflow 38; the job goes on, so that the report is
+    # published.
+    - name: Check each story against WCAG 2.1, Levels A and AA (see workflow 38)
+      id: scan
+      continue-on-error: true
+      env:
+        MIN_PASSING: ${{ inputs.ACCESSIBILITY_MIN_PASSING }}
+      run: .ucsb-cs156-workflows/accessibility/scan.sh "${RUNNER_TEMP}/storybook" "${destination}"
+    # For the index page of the site, as in 38-frontend-accessibility.yml.  The
+    # "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together
+    # (128-test-report-result-step.yml checks it).
+    - name: Record whether the accessibility check passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.scan.outcome }}
+        FOLDER: frontend/accessibility
+        REPORT: index.html
+        MARKER: Accessibility Report Summary
+        SCORE: accessibility # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
+    - name: Upload accessibility report to Artifacts
+      if: always() # always upload artifacts, even if the scan fails
+      uses: actions/upload-artifact@v7
+      with:
+        name: h-accessibility
         path: ${{ env.destination }}
         overwrite: true
 
@@ -1508,5 +1603,100 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: prs-${{ matrix.value.number }}-g-storybook-coverage
+        path: ${{ env.destination }}
+        overwrite: true
+
+  h-build-accessibility-for-each-pr:
+    name: h - Accessibility (${{ matrix.value.number }}, ${{ matrix.value.headRefName }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.TIMEOUT_ACCESSIBILITY }}
+    if: ${{ inputs.FRONTEND && needs.initialize.outputs.pull_requests != '[]' && needs.initialize.outputs.pull_requests != '' }}
+
+    needs: [initialize]
+
+    env:
+      destination: frontend/accessibility
+
+    strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
+      matrix:
+        value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
+
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ matrix.value.headRefName }}
+        fetch-depth: 1
+        token: ${{ github.token }}
+    - name: Checkout ucsb-cs156/workflows scripts
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: |
+          accessibility
+          python
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version-file: 'frontend/package.json'
+        cache: 'npm'
+        cache-dependency-path: frontend/package-lock.json
+    - run: npm ci
+      working-directory: ./frontend
+    - name: Build the Storybook
+      working-directory: ./frontend
+      run: npx storybook build --disable-telemetry --output-dir "${RUNNER_TEMP}/storybook"
+    # As in build-accessibility-main above.
+    - name: Check each story against WCAG 2.1, Levels A and AA (see workflow 38)
+      id: scan
+      continue-on-error: true
+      env:
+        MIN_PASSING: ${{ inputs.ACCESSIBILITY_MIN_PASSING }}
+      run: .ucsb-cs156-workflows/accessibility/scan.sh "${RUNNER_TEMP}/storybook" "${destination}"
+    # For the index page of the site, as in 38-frontend-accessibility.yml.  The
+    # "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together
+    # (128-test-report-result-step.yml checks it).
+    - name: Record whether the accessibility check passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.scan.outcome }}
+        FOLDER: frontend/accessibility
+        REPORT: index.html
+        MARKER: Accessibility Report Summary
+        SCORE: accessibility # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
+    - name: Upload accessibility report to Artifacts
+      if: always() # always upload artifacts, even if the scan fails
+      uses: actions/upload-artifact@v7
+      with:
+        name: prs-${{ matrix.value.number }}-h-accessibility
         path: ${{ env.destination }}
         overwrite: true

@@ -38,6 +38,7 @@ on:
       - '.github/workflows/33-frontend-pr-mutation-testing.yml'
       - '.github/workflows/34-frontend-main-mutation-testing.yml'
       - '.github/workflows/37-frontend-storybook-coverage.yml'
+      - '.github/workflows/38-frontend-accessibility.yml'
       - 'python/report_score.py'
       - 'python/storybook_coverage.py'
 
@@ -93,6 +94,7 @@ jobs:
           # One line per copy: workflow file, job, and the folder of the report.
           # A workflow that starts to write the file gets a line here.
           cat > expected-places.txt <<'EOF'
+          02-gh-pages-rebuild.yml  build-accessibility-main  frontend/accessibility
           02-gh-pages-rebuild.yml  build-coverage-main  frontend/coverage
           02-gh-pages-rebuild.yml  build-jacoco-main  target/site/jacoco
           02-gh-pages-rebuild.yml  build-pitest-main  target/pit-reports
@@ -101,11 +103,13 @@ jobs:
           02-gh-pages-rebuild.yml  d-build-pitest-for-each-pr  target/pit-reports
           02-gh-pages-rebuild.yml  e-build-coverage-for-each-pr  frontend/coverage
           02-gh-pages-rebuild.yml  g-build-storybook-coverage-for-each-pr  frontend/storybook-coverage
+          02-gh-pages-rebuild.yml  h-build-accessibility-for-each-pr  frontend/accessibility
           12-backend-jacoco.yml  build-jacoco-report  target/site/jacoco
           13-backend-incremental-pitest.yml  build  target/pit-reports
           14-backend-pitest.yml  build  target/pit-reports
           32-frontend-coverage.yml  build  frontend/coverage
           37-frontend-storybook-coverage.yml  storybook-coverage  storybook-coverage-report
+          38-frontend-accessibility.yml  accessibility  accessibility-report
           EOF
           LC_ALL=C sort expected-places.txt > expected.txt
           jq -r '.[] | "\(.file)  \(.job)  \(.env.FOLDER)"' copies.json | LC_ALL=C sort > found.txt
@@ -139,7 +143,7 @@ jobs:
           fi
 
           # SCORE says which kind of report report_score.py reads in FOLDER
-          wrong_score=$(jq -r '.[] | select(({"target/site/jacoco": "jacoco", "target/pit-reports": "pitest", "frontend/coverage": "coverage", "frontend/storybook-coverage": "storybook", "storybook-coverage-report": "storybook"}[.env.FOLDER]) != .env.SCORE) | "\(.file) \(.job): FOLDER \(.env.FOLDER), SCORE \(.env.SCORE)"' copies.json)
+          wrong_score=$(jq -r '.[] | select(({"target/site/jacoco": "jacoco", "target/pit-reports": "pitest", "frontend/coverage": "coverage", "frontend/storybook-coverage": "storybook", "storybook-coverage-report": "storybook", "frontend/accessibility": "accessibility", "accessibility-report": "accessibility"}[.env.FOLDER]) != .env.SCORE) | "\(.file) \(.job): FOLDER \(.env.FOLDER), SCORE \(.env.SCORE)"' copies.json)
           if [ -z "${wrong_score}" ]; then
             echo "ok  every copy's SCORE fits its FOLDER"
           else
