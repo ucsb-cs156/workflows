@@ -1,0 +1,80 @@
+# Posts the weekly reflection prompt to a team's Slack channel.  Example wrapper,
+# .github/workflows/85-slack-reflection-prompt.yml in a project repo:
+#
+#   name: "85-slack-reflection-prompt: Post the weekly reflection prompt to Slack"
+#   on:
+#     schedule:
+#       - cron: "0 16 * * 4" # Thursdays at 9 AM in California, and at 8 AM in winter (PST)
+#     workflow_dispatch:
+#   permissions:
+#     contents: read
+#   jobs:
+#     reflection-prompt:
+#       uses: ucsb-cs156/workflows/.github/workflows/85-slack-reflection-prompt.yml@main
+#       with:
+#         START_DATE: ${{ vars.SLACK_REFLECTION_PROMPT_START_DATE }}
+#         END_DATE: ${{ vars.SLACK_REFLECTION_PROMPT_END_DATE }}
+#       secrets:
+#         SLACK_BOT_USER_OAUTH_ACCESS_TOKEN: ${{ secrets.SLACK_BOT_USER_OAUTH_ACCESS_TOKEN }}
+
+name: "85-slack-reflection-prompt: Post the weekly reflection prompt to Slack"
+
+# To turn it on for a quarter, define two variables (YYYY-MM-DD) in the quarter's
+# organization, and let the team repos see them:
+#
+#   SLACK_REFLECTION_PROMPT_START_DATE   the first day with a prompt
+#   SLACK_REFLECTION_PROMPT_END_DATE     the last day with a prompt
+#
+# GitHub cannot switch a schedule on and off by a variable, so the wrapper starts every
+# week.  Without the two variables, the run ends after the check of the dates.  With only
+# one of them, or with a value that is not a date, it posts nothing and shows a warning.
+#
+# It never posts for the repos of ucsb-cs156 itself, or for a repo whose name does not end
+# in a quarter and a team.  For proj-courses-f26-01, the channel is team-f26-01, and the
+# bot has to be a member of it.  SLACK_BOT_USER_OAUTH_ACCESS_TOKEN is the same secret
+# that membership-scripts uses; the team repos have to see it too.
+#
+# The work is done by python/slack_reflection_prompt.py
+# (tests: python/test_slack_reflection_prompt.py).
+
+on:
+  workflow_call:
+    inputs:
+      START_DATE:
+        description: "First day (YYYY-MM-DD) with a prompt. Empty: never post."
+        required: false
+        type: string
+        default: ''
+      END_DATE:
+        description: "Last day (YYYY-MM-DD) with a prompt. Empty: never post."
+        required: false
+        type: string
+        default: ''
+    secrets:
+      SLACK_BOT_USER_OAUTH_ACCESS_TOKEN:
+        description: "Token of the Slack bot, with the scopes channels:read and chat:write"
+        required: false # it is needed only when there is something to post
+
+permissions:
+  contents: read
+
+jobs:
+  reflection-prompt:
+    name: Post the reflection prompt
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout ucsb-cs156/workflows scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ucsb-cs156/workflows
+          ref: main
+          sparse-checkout: python
+      - name: Check the dates, and post the prompt
+        env:
+          START_DATE: ${{ inputs.START_DATE }}
+          END_DATE: ${{ inputs.END_DATE }}
+          SLACK_BOT_USER_OAUTH_ACCESS_TOKEN: ${{ secrets.SLACK_BOT_USER_OAUTH_ACCESS_TOKEN }}
+        run: |
+          python3 python/slack_reflection_prompt.py --repo="${GITHUB_REPOSITORY}" \
+            --start="${START_DATE}" --end="${END_DATE}"

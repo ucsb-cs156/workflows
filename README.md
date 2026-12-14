@@ -187,6 +187,14 @@ Each workflow starts with a comment showing an example invocation.
   `frontend/chromatic.config.json`, because a repo that was made from another one has that other
   repo's file.
   These replace the local copies of the two workflows that each project repo used to carry.
+* `85-slack-reflection-prompt.yml`: posts the weekly reflection prompt to the team's Slack channel
+  (`team-f26-01` for the team of `proj-courses-f26-01`). It posts only between the dates in the
+  variables `SLACK_REFLECTION_PROMPT_START_DATE` and `SLACK_REFLECTION_PROMPT_END_DATE`
+  (`YYYY-MM-DD`) of the quarter's organization, both days included. Without them it does nothing;
+  with only one of them, or with a value that is not a date, it does nothing and shows a warning. It
+  never posts for the repos of `ucsb-cs156` itself. The caller passes the secret
+  `SLACK_BOT_USER_OAUTH_ACCESS_TOKEN`. The work is done by `python/slack_reflection_prompt.py`
+  (tests in `python/test_slack_reflection_prompt.py`).
 * `96-copy-labels.yml`: copies the labels of `ucsb-cs156/labelmaker` to the calling repo.
 * `99-copy-issues.yml`: copies issues from a project's repo to the repo of a team: all open issues
   with the label of the quarter (wrapper `99`), or one issue by number (wrapper `98`). Their open
