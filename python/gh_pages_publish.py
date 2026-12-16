@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""
+Publish a folder to a gh-pages branch, in one commit, without checking it out.
+
+Workflow 05 (05-gh-pages-publish.yml) runs this script.  It is meant to be the
+only thing in this repository that writes reports to gh-pages
+(ucsb-cs156/workflows#50).
+
+What it does:
+
+  1. fetches the tip of the branch: its commit and its trees, no files.  The
+     gh-pages branch of a project can have tens of thousands of files, and none
+     of them is needed to add a report next to them;
+  2. writes a new tree, in which the target folder is the given folder.  With
+     --keep, files that are only on the branch stay there;
+  3. checks that nothing outside the target folder is different;
+  4. pushes one commit on top of the tip.  The push is never forced.  If another
+     publisher got there first, it starts over from the new tip, after a short
+     random wait.
+
+There is no rebase and no merge: for a generated report, the last one wins.
+
+When the folder is missing or empty, nothing is published, and that is not an
+error: a run that has no report (Stryker on a pull request that changes no
+source file, for example) has nothing to publish, and workflow 00 would count a
+skipped job as a failed one.
+
+The folder comes from a job that ran the code of a pull request, so it is
+treated as data.  A symbolic link in it is refused, because following one could
+publish a file of this machine.
+
+The script talks to GitHub through git, with the token in GH_TOKEN.
+
+Usage:
+
+    GH_TOKEN=... python3 gh_pages_publish.py --repo ucsb-cs156/proj-dining \\
+        --folder report --target prs/12/jacoco
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import random
+import re
+import stat
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from typing import Callable
+from urllib.parse import quote
+
+from gh_pages_prune import Branch, _why
+
+ROOT = "."  # the target that means the whole site
+
+# A clean publish of the whole site does not remove these, as they are settings
+# of the site and not part of any report.
+KEEP_AT_ROOT = (b"CNAME", b".nojekyll")
+
+# Reasons for a failed push that a new attempt cannot change.
+HOPELESS = re.compile(
+    r"Permission to \S+ denied|returned error: 40[13]|Authentication failed|could not read Username"
+    r"|hook declined|protected branch|repository rule violations",
+    re.IGNORECASE,
+)
+
+
+class PublishError(Exception):
+    """Nothing was published, and somebody should know why."""
+
+
+@dataclass
+class Result:
+    commit: str | None  # None: the branch had exactly this content already
+    files: int
+    rejected: int = 0
+
+
+# --- what is published, and where ---------------------------------------------
+
+
+def parse_target(text: str) -> list[bytes]:
+    """The folders that lead to the target; an empty list for the whole site.
+
+    The whole site has to be asked for with a dot.  An empty target is refused,
+    because it is what an expression in a workflow gives when something is
+    missing, and a clean publish to the whole site removes everything else."""
+    if text == ROOT:
+        return []
+    parts = text.split("/")
+    for part in parts:
+        if part in ("", ".", "..") or part.lower() == ".git" or re.search(r"[\x00-\x1f\\]", part):
+            raise PublishError(f"'{text}' is not a folder of the site. Use a path like prs/12/jacoco, or . for the whole site.")
+    return [part.encode() for part in parts]
+
+
+def scan(folder: str) -> dict:
+    """The files of a folder, as nested dictionaries: name -> path, or -> dict.
+    Folders without files are left out, as git does not keep them."""
+    found: dict = {}
+    with os.scandir(os.fsencode(folder)) as entries:
+        for entry in entries:
+            mode = entry.stat(follow_symlinks=False).st_mode
+            shown = os.fsdecode(entry.path)
+            if entry.name.lower() == b".git" or b"\n" in entry.name:
+                raise PublishError(f"The report has a file that cannot be published: {shown!r}")
+            if stat.S_ISDIR(mode):
+                inside = scan(shown)
+                if inside:
+                    found[entry.name] = inside
+            elif stat.S_ISREG(mode):
+                found[entry.name] = entry.path
+            else:
+                raise PublishError(f"The report has a symbolic link or a special file, which is not published: {shown!r}")
+    return found
+
+
+def _paths(files: dict) -> list[bytes]:
+    paths: list[bytes] = []
+    for value in files.values():
+        paths += _paths(value) if isinstance(value, dict) else [value]
+    return paths
+
+
+def _with_blobs(files: dict, blobs: dict[bytes, str]) -> dict:
+    return {
+        name: _with_blobs(value, blobs) if isinstance(value, dict) else blobs[value] for name, value in files.items()
+    }
+
+
+# --- the branch -----------------------------------------------------------------
+
+
+class Site(Branch):
+    """The branch that the site is served from."""
+
+    def tip(self) -> str | None:
+        """Fetch and return the newest commit, or None if there is no such branch."""
+        try:
+            return self.fetch()
+        except RuntimeError as error:
+            if "couldn't find remote ref" in str(error):
+                return None
+            raise
+
+    def push(self, commit: str) -> tuple[bool, str]:
+        """Push the commit as the new tip, never forced.  Not a "thin" push: for
+        that, git would first download the old version of every file that is
+        replaced, only to send a smaller difference."""
+        result = self._git("push", "--quiet", "--no-thin", "origin", f"{commit}:refs/heads/{self.branch}", check=False)
+        return result.returncode == 0, result.stderr.decode(errors="replace").strip()
+
+    def store(self, files: dict) -> dict:
+        """Add the files to the repository; the same dictionaries, with blobs for paths."""
+        paths = _paths(files)
+        result = self._git("hash-object", "-w", "--no-filters", "--stdin-paths", stdin=b"".join(p + b"\n" for p in paths))
+        return _with_blobs(files, dict(zip(paths, result.stdout.decode().split(), strict=True)))
+
+    def _list(self, tree: str | None) -> dict[bytes, bytes]:
+        """name -> the part before the name, for each entry of a tree.  A tree
+        that cannot be read is an error here: taking it for an empty one would
+        remove what is in it from the site."""
+        if tree is None:
+            return {}
+        entries = {}
+        for record in self._git("ls-tree", "-z", tree).stdout.split(b"\0"):
+            if record:
+                head, name = record.split(b"\t", 1)
+                entries[name] = head
+        return entries
+
+    def _put(self, tree: str | None, path: list[bytes], blobs: dict, clean: bool) -> str:
+        """A copy of the tree with the files at the given path below it."""
+        entries = self._list(tree)
+        if path:
+            entries[path[0]] = _tree(self._put(_subtree(entries, path[0]), path[1:], blobs, clean))
+        else:
+            if clean:
+                entries = {}
+            for name, value in blobs.items():
+                if isinstance(value, dict):
+                    entries[name] = _tree(self._put(_subtree(entries, name), [], value, False))
+                else:
+                    entries[name] = b"100644 blob " + value.encode()
+        return self._mktree([(head, name) for name, head in entries.items()])
+
+    def commit_with(self, tip: str | None, path: list[bytes], blobs: dict, clean: bool, message: str) -> str | None:
+        """A new commit on top of tip with the files at the path, or None if
+        the branch has exactly these files there already."""
+        old = self._git("rev-parse", f"{tip}^{{tree}}").stdout.decode().strip() if tip else None
+        if clean and not path:
+            settings = {name: head for name, head in self._list(old).items() if name in KEEP_AT_ROOT}
+            blobs = {**{name: head.split()[2].decode() for name, head in settings.items()}, **blobs}
+        new = self._put(old, path, blobs, clean)
+        if new == old:
+            return None
+        if old:
+            self._check_only_changes(old, new, path)
+        parent = ["-p", tip] if tip else []
+        return self._git("commit-tree", new, *parent, "-m", message).stdout.decode().strip()
+
+    def _check_only_changes(self, old: str, new: str, path: list[bytes]) -> None:
+        target = b"/".join(path)
+        changed = self._git("diff-tree", "-r", "-z", "--no-renames", "--name-only", old, new).stdout.split(b"\0")
+        for name in filter(None, changed):
+            # A file that stood where the target's folder has to be is replaced by it.
+            if target and not name.startswith(target + b"/") and not (target + b"/").startswith(name + b"/"):
+                raise PublishError(f"This would change {name!r}, which is outside of {target!r}. Nothing was published.")
+
+
+def _tree(oid: str) -> bytes:
+    return b"040000 tree " + oid.encode()
+
+
+def _subtree(entries: dict[bytes, bytes], name: bytes) -> str | None:
+    """The tree with that name, or None if there is none, or it is a file."""
+    head = entries.get(name, b"").split()
+    return head[2].decode() if len(head) == 3 and head[1] == b"tree" else None
+
+
+def publish(
+    site: Site,
+    folder: str,
+    target: str,
+    message: str,
+    clean: bool = True,
+    attempts: int = 10,
+    sleep: Callable[[float], None] = time.sleep,
+    wait: Callable[[], float] = lambda: random.uniform(1, 6),
+) -> Result | None:
+    """Publish the folder; None if there is nothing in it."""
+    path = parse_target(target)
+    files = scan(folder) if os.path.isdir(folder) else {}
+    if not files:
+        return None
+    count = len(_paths(files))
+    blobs = site.store(files)
+    for attempt in range(1, attempts + 1):
+        reason = ""
+        try:
+            commit = site.commit_with(site.tip(), path, blobs, clean, message)
+            if commit is None:
+                return Result(None, count, attempt - 1)
+            pushed, reason = site.push(commit)
+            if pushed:
+                return Result(commit, count, attempt - 1)
+        except RuntimeError as error:  # git failed, for example because GitHub did not answer
+            reason = str(error)
+        if HOPELESS.search(reason):
+            raise PublishError(f"GitHub refused the push, and trying again would not help: {_why(reason)}")
+        print(f"Attempt {attempt} of {attempts} did not work ({_why(reason)}).", flush=True)
+        if attempt < attempts:
+            sleep(wait())
+    raise PublishError(f"None of the {attempts} attempts worked. Nothing was published.")
+
+
+# --- the summary ----------------------------------------------------------------
+#
+# GitHub shows it on the page of the run, under the jobs.  Its readers are
+# students, for many of whom this is the first CI/CD pipeline they see, so it
+# also explains how the workflows work together.  Keep it short and in plain words.
+
+HOW_IT_WORKS = """
+<details>
+<summary><b>New here? How this report got onto the website, and how the workflows fit together</b></summary>
+
+```text
+ a push, or a       one workflow for       report saved as        branch            website
+ pull request  -->  each kind of check --> an "artifact"     -->  gh-pages     -->  (GitHub Pages)
+                    (all at once)          (end of job 1)         (job 2: here)
+```
+
+1. **Something changed.** GitHub looks in the folder `.github/workflows` and starts each workflow whose `on:` part matches, for example a push that changes files in `src`. Each workflow checks one thing, and they run at the same time, each on a computer of its own.
+2. **The first job of this workflow did the check** and saved the report as an *artifact*: files that GitHub keeps with the run, so that another job can use them.
+3. **This job published the report.** It added the files to the branch `gh-pages`, which holds the project's website and not its source code.
+4. **GitHub Pages turns that branch into a website.** {index}
+5. **On a pull request, `00 - All Checks Pass` comes last.** It waits for all the other checks, and is green only when all of them are.
+
+**Why two jobs, and not one?** The first job runs the code of the pull request, and of every package that the project uses. If one of those packages were malicious, it could do anything that the job is allowed to do. So the first job is only allowed to *read* the repository. This job is allowed to write to it, but runs none of that code. This is called the *principle of least privilege*.
+
+**Why does this job sometimes wait?** Many workflows finish at about the same time, and all of them write to the one branch `gh-pages`. They take turns, so that they don't get in each other's way.
+
+</details>
+"""
+
+
+def site_url(repo: str, target: str = ROOT) -> str:
+    owner, name = repo.split("/", 1)
+    path = "" if target == ROOT else quote(target) + "/"
+    return f"https://{owner.lower()}.github.io/{name}/{path}"
+
+
+def summary(repo: str, branch: str, target: str, result: Result | None, error: str = "",
+            name: str = "", about: str = "", build_result: str = "") -> str:
+    """What happened, for the page of the run."""
+    name = name or ("the site" if target == ROOT else target)
+    live = branch == "gh-pages"  # the tests of this repository publish to other branches
+    where = site_url(repo, target) if live else f"https://github.com/{repo}/tree/{branch}"
+    red = build_result == "failure"
+    if error:
+        lines = [
+            f"## ⚠️ Not published: {name}", "",
+            "The report was made, but it could not be put on the website. **This is a problem with the publishing, "
+            "not with your code.**", "",
+            f"> {error}", "",
+            "Try *Re-run jobs* → *Re-run failed jobs*, at the top right of this page. If it fails again, tell the course staff.",
+        ]
+    elif result is None:
+        lines = [
+            f"## Nothing to publish: {name}", "",
+            "This run made no report, so the website was left as it was. That is normal when the change has nothing "
+            "that this workflow looks at.",
+        ]
+    else:
+        lines = [f"## 📄 {name}", "", f"**Read the report: <{where}>**", ""]
+        if result.commit is None:
+            lines.append("The report is the same as the one that was there already, so nothing had to be changed.")
+        else:
+            lines.append(f"{result.files} files were published, in [this commit](https://github.com/{repo}/commit/{result.commit}). "
+                         "It can take a minute or two until the website shows them.")
+        if about:
+            lines += ["", about]
+    if red:
+        lines += [
+            "", "**❌ The job before this one failed, and that is why this run is red.** "
+            + ("The report is published anyway, because it can help you to find out why. " if result else "")
+            + "To see what went wrong, click that job at the left of this page, and open the step with the red cross.",
+        ]
+    index = f"Its [index page]({site_url(repo)}) has links to the reports of `main` and of every open pull request."
+    return "\n".join(lines) + "\n" + HOW_IT_WORKS.replace("{index}", index)
+
+
+def _commit_message(target: str, environ: dict) -> str:
+    what = "the site" if target == ROOT else target
+    lines = [f"Publish {what}"]
+    if environ.get("GITHUB_RUN_ID"):
+        lines += ["", f"Run: {environ['GITHUB_SERVER_URL']}/{environ['GITHUB_REPOSITORY']}/actions/runs/{environ['GITHUB_RUN_ID']}"]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Publish a folder to gh-pages, in one commit.")
+    parser.add_argument("--repo", required=True, help="owner/name, e.g. ucsb-cs156/proj-dining")
+    parser.add_argument("--branch", default="gh-pages")
+    parser.add_argument("--folder", required=True, help="the folder on this machine")
+    parser.add_argument("--target", required=True, help="where it goes on the site, e.g. prs/12/jacoco; . for the whole site")
+    parser.add_argument("--keep", action="store_true", help="do not remove files that are only on the branch")
+    parser.add_argument("--attempts", type=int, default=10)
+    parser.add_argument("--name", default="", help="what the summary calls the report")
+    parser.add_argument("--about", default="", help="a sentence for the summary: what the report shows")
+    parser.add_argument("--build-result", default="", help="how the job that made the report ended: success, failure, ...")
+    parser.add_argument("--remote-url", help="default: https://github.com/<repo>.git")
+    args = parser.parse_args(argv)
+
+    remote = args.remote_url or f"https://github.com/{args.repo}.git"
+    started = time.monotonic()
+    result, problem = None, ""
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            site = Site(remote, args.branch, scratch, os.environ.get("GH_TOKEN"))
+            result = publish(site, args.folder, args.target, _commit_message(args.target, dict(os.environ)),
+                             clean=not args.keep, attempts=args.attempts)
+    except (PublishError, RuntimeError) as error:
+        problem = str(error)
+
+    took = f"{time.monotonic() - started:.1f} s"
+    if problem:
+        print(f"::error title=Not published::{problem}")
+    elif result is None:
+        print(f"::notice title=Nothing to publish::This run has no files for {args.target}; {args.branch} was left as it is.")
+    elif result.commit is None:
+        print(f"{args.target} on {args.branch} has these {result.files} files already ({took}).")
+    else:
+        print(f"Published {result.files} files to {args.target} on {args.branch} in commit {result.commit} "
+              f"({took}, {result.rejected} attempt(s) had to be repeated).")
+
+    summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_file:
+        with open(summary_file, "a", encoding="utf-8") as handle:
+            handle.write(summary(args.repo, args.branch, args.target, result, problem,
+                                 args.name, args.about, args.build_result))
+    return 1 if problem else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

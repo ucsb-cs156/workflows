@@ -1,0 +1,411 @@
+"""
+Unit tests for gh_pages_publish.py.
+
+They make small repositories in a temporary folder and use one of them as the
+"remote"; nothing touches the network.
+
+Run from the root of the ucsb-cs156/workflows repo with:
+
+    python3 -m unittest python/test_gh_pages_publish.py
+"""
+
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import unittest.mock
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import gh_pages_publish as gpp  # noqa: E402
+
+
+def git(cwd, *args):
+    result = subprocess.run(
+        ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", *args],
+        cwd=cwd, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed: {result.stderr}")
+    return result.stdout.strip()
+
+
+def write(root, files):
+    for path, text in files.items():
+        file = Path(root) / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+
+
+class TargetTests(unittest.TestCase):
+    def test_a_folder_of_the_site(self):
+        self.assertEqual(gpp.parse_target("prs/12/jacoco"), [b"prs", b"12", b"jacoco"])
+        self.assertEqual(gpp.parse_target("jacoco"), [b"jacoco"])
+
+    def test_the_whole_site_is_asked_for_with_a_dot(self):
+        self.assertEqual(gpp.parse_target("."), [])
+
+    def test_an_empty_target_is_refused_and_does_not_mean_the_whole_site(self):
+        with self.assertRaises(gpp.PublishError):
+            gpp.parse_target("")
+
+    def test_paths_that_lead_elsewhere_are_refused(self):
+        for text in ("/jacoco", "prs//jacoco", "jacoco/", "../x", "prs/../x", "prs/./x", ".git/hooks", "a/.GIT", "a\\b", "a\nb"):
+            with self.subTest(text), self.assertRaises(gpp.PublishError):
+                gpp.parse_target(text)
+
+
+class SiteCase(unittest.TestCase):
+    FILES = {
+        "index.md": "the index page",
+        "CNAME": "example.org",
+        "jacoco/index.html": "jacoco for main",
+        "prs/7/jacoco/index.html": "old jacoco of PR 7",
+        "prs/7/jacoco/gone/old.html": "a page that the new report does not have",
+        "prs/7/javadoc/index.html": "javadoc of PR 7",
+        "prs/8/jacoco/index.html": "jacoco of PR 8",
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.remote = self.root / "remote.git"
+        self.remote.mkdir()
+        git(self.remote, "init", "--bare", "--quiet", ".")
+        # as GitHub does: let a client fetch commits and trees without the files
+        git(self.remote, "config", "uploadpack.allowFilter", "true")
+        self.work = self.root / "work"
+        self.work.mkdir()
+        git(self.work, "init", "--quiet", ".")
+        git(self.work, "checkout", "--quiet", "-b", "gh-pages")
+        write(self.work, self.FILES)
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "--quiet", "-m", "the site")
+        git(self.work, "remote", "add", "origin", self.url)
+        git(self.work, "push", "--quiet", "origin", "gh-pages")
+        self.report = self.root / "report"
+        self.report.mkdir()
+        self.sites = 0
+
+    @property
+    def url(self):
+        return self.remote.as_uri()
+
+    def site(self, kind=gpp.Site, branch="gh-pages"):
+        self.sites += 1
+        return kind(self.url, branch, str(self.root / f"scratch{self.sites}"))
+
+    def publish(self, target, files=None, site=None, **kwargs):
+        if files is not None:
+            write(self.report, files)
+        kwargs.setdefault("sleep", lambda seconds: None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            return gpp.publish(site or self.site(), str(self.report), target, "a message", **kwargs)
+
+    def remote_files(self, branch="gh-pages"):
+        names = git(self.remote, "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", branch).splitlines()
+        return {name: git(self.remote, "show", f"{branch}:{name}") for name in names}
+
+    def commits(self, branch="gh-pages"):
+        return int(git(self.remote, "rev-list", "--count", branch))
+
+    def another_publisher_pushes(self, path="coverage/index.html"):
+        write(self.work, {path: "published by another workflow"})
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "--quiet", "-m", "another publisher")
+        git(self.work, "push", "--quiet", "origin", "gh-pages")
+
+
+class PublishTests(SiteCase):
+    def without(self, prefix):
+        return {name: text for name, text in self.FILES.items() if not name.startswith(prefix)}
+
+    def test_the_target_folder_is_replaced_and_nothing_else_changes(self):
+        result = self.publish("prs/7/jacoco", {"index.html": "new", "css/report.css": "style"})
+        self.assertEqual((result.files, result.rejected), (2, 0))
+        self.assertEqual(self.remote_files(), {
+            **self.without("prs/7/jacoco/"), "prs/7/jacoco/index.html": "new", "prs/7/jacoco/css/report.css": "style"})
+        self.assertEqual(self.commits(), 2)
+        self.assertEqual(git(self.remote, "rev-parse", "gh-pages"), result.commit)
+
+    def test_keep_leaves_files_that_are_only_on_the_branch(self):
+        self.publish("prs/7/jacoco", {"index.html": "new", "gone/more.html": "more"}, clean=False)
+        self.assertEqual(self.remote_files(), {
+            **self.FILES, "prs/7/jacoco/index.html": "new", "prs/7/jacoco/gone/more.html": "more"})
+
+    def test_a_folder_that_does_not_exist_yet(self):
+        self.publish("prs/99/jacoco", {"index.html": "new"})
+        self.assertEqual(self.remote_files(), {**self.FILES, "prs/99/jacoco/index.html": "new"})
+
+    def test_the_whole_site_with_keep(self):
+        self.publish(".", {"index.md": "a new index page", "_layouts/x.html": "layout"}, clean=False)
+        self.assertEqual(self.remote_files(), {**self.FILES, "index.md": "a new index page", "_layouts/x.html": "layout"})
+
+    def test_a_clean_publish_of_the_whole_site_keeps_only_its_settings(self):
+        self.publish(".", {"index.md": "a new site"})
+        self.assertEqual(self.remote_files(), {"index.md": "a new site", "CNAME": "example.org"})
+
+    def test_the_same_content_again_makes_no_commit(self):
+        self.publish("prs/7/jacoco", {"index.html": "new"})
+        again = self.publish("prs/7/jacoco")
+        self.assertIsNone(again.commit)
+        self.assertEqual(self.commits(), 2)
+
+    def test_an_empty_or_missing_folder_publishes_nothing_and_removes_nothing(self):
+        (self.report / "empty").mkdir()
+        self.assertIsNone(self.publish("prs/7/jacoco"))
+        (self.report / "empty").rmdir()
+        self.report.rmdir()
+        self.assertIsNone(self.publish("prs/7/jacoco"))
+        self.assertEqual(self.remote_files(), self.FILES)
+        self.assertEqual(self.commits(), 1)
+
+    def test_a_branch_that_does_not_exist_is_made(self):
+        self.publish("jacoco", {"index.html": "first"}, site=self.site(branch="new-pages"))
+        self.assertEqual(self.remote_files("new-pages"), {"jacoco/index.html": "first"})
+        self.assertEqual(self.commits("new-pages"), 1)
+
+    def test_a_file_in_the_way_of_the_target_is_replaced(self):
+        self.publish("index.md/jacoco", {"index.html": "new"})
+        self.assertIn("index.md/jacoco/index.html", self.remote_files())
+
+    def test_names_with_spaces_quotes_and_other_alphabets(self):
+        names = {"a b.html": "1", "it's \"q\".html": "2", "größe/日本.html": "3", "-x.html": "4", "tab\there.html": "5"}
+        self.publish("odd", names)
+        listing = subprocess.run(["git", "ls-tree", "-r", "-z", "--name-only", "gh-pages:odd"], cwd=self.remote,
+                                 capture_output=True, check=True).stdout.decode()
+        self.assertEqual(set(listing.split("\0")) - {""}, set(names))
+
+    def test_binary_files_and_line_ends_are_not_changed(self):
+        data = bytes(range(256)) + b"\r\n\r\n"
+        (self.report / "image.png").write_bytes(data)
+        (self.report / ".gitattributes").write_text("* text=auto\n")
+        self.publish("odd")
+        shown = subprocess.run(["git", "show", "gh-pages:odd/image.png"], cwd=self.remote, capture_output=True, check=True)
+        self.assertEqual(shown.stdout, data)
+
+    def test_the_files_of_the_branch_are_not_downloaded(self):
+        site = self.site()
+        self.publish("prs/7/jacoco", {"index.html": "new"}, site=site)
+        listed = git(site.folder, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype)").splitlines()
+        self.assertEqual(listed.count("blob"), 1)  # only the one that was published
+
+
+class UntrustedReportTests(SiteCase):
+    """The report comes from a job that ran the code of a pull request."""
+
+    def refused(self):
+        with self.assertRaises(gpp.PublishError):
+            self.publish("prs/7/jacoco")
+        self.assertEqual(self.remote_files(), self.FILES)
+
+    def test_a_link_to_a_file_is_refused(self):
+        (self.root / "secret").write_text("a token")
+        (self.report / "index.html").symlink_to(self.root / "secret")
+        self.refused()
+
+    def test_a_link_to_a_folder_is_refused(self):
+        (self.report / "deep").mkdir()
+        (self.report / "deep" / "link").symlink_to(self.root)
+        self.refused()
+
+    def test_a_special_file_is_refused(self):
+        os.mkfifo(self.report / "pipe")
+        self.refused()
+
+    def test_a_git_folder_is_refused(self):
+        write(self.report, {"sub/.git/config": "[core]"})
+        self.refused()
+
+
+class ContentionTests(SiteCase):
+    def test_a_rejected_push_starts_over_from_the_new_tip_and_loses_nothing(self):
+        case, slept = self, []
+
+        class Racing(gpp.Site):
+            raced = False
+
+            def push(self, commit):
+                if not self.raced:
+                    self.raced = True
+                    case.another_publisher_pushes()
+                return super().push(commit)
+
+        result = self.publish("prs/8/jacoco", {"index.html": "new"}, site=self.site(Racing), sleep=slept.append, wait=lambda: 3)
+        self.assertEqual((result.rejected, slept), (1, [3]))
+        self.assertEqual(self.remote_files(), {
+            **self.FILES, "coverage/index.html": "published by another workflow", "prs/8/jacoco/index.html": "new"})
+        self.assertEqual(self.commits(), 3)
+
+    def test_a_branch_that_was_reset_by_a_forced_push_is_fine(self):
+        case = self
+
+        class Racing(gpp.Site):
+            raced = False
+
+            def push(self, commit):
+                if not self.raced:
+                    self.raced = True
+                    git(case.work, "commit", "--quiet", "--amend", "-m", "history was rewritten")
+                    git(case.work, "push", "--quiet", "--force", "origin", "gh-pages")
+                return super().push(commit)
+
+        self.publish("prs/8/jacoco", {"index.html": "new"}, site=self.site(Racing))
+        self.assertEqual(self.remote_files(), {**self.FILES, "prs/8/jacoco/index.html": "new"})
+        self.assertEqual(self.commits(), 2)
+
+    def test_it_gives_up_without_forcing(self):
+        case = self
+
+        class AlwaysRacing(gpp.Site):
+            count = 0
+
+            def push(self, commit):
+                self.count += 1
+                case.another_publisher_pushes(f"coverage/{self.count}.html")
+                return super().push(commit)
+
+        with self.assertRaisesRegex(gpp.PublishError, "None of the 3 attempts"):
+            self.publish("prs/8/jacoco", {"index.html": "new"}, site=self.site(AlwaysRacing), attempts=3)
+        self.assertEqual(self.remote_files()["prs/8/jacoco/index.html"], "jacoco of PR 8")
+        self.assertEqual(self.commits(), 4)
+
+    def test_a_refused_token_is_not_tried_again(self):
+        reason = ("remote: Permission to ucsb-cs156/proj-frontiers.git denied to github-actions[bot].\n"
+                  "fatal: unable to access 'https://github.com/x.git/': The requested URL returned error: 403")
+
+        class Refused(gpp.Site):
+            count = 0
+
+            def push(self, commit):
+                self.count += 1
+                return False, reason
+
+        site = self.site(Refused)
+        with self.assertRaisesRegex(gpp.PublishError, "403"):
+            self.publish("prs/8/jacoco", {"index.html": "new"}, site=site)
+        self.assertEqual(site.count, 1)
+
+    def test_a_failed_fetch_is_tried_again_and_does_not_look_like_a_missing_branch(self):
+        class Flaky(gpp.Site):
+            count = 0
+
+            def fetch(self):
+                self.count += 1
+                if self.count == 1:
+                    raise RuntimeError("git fetch --quiet failed: fatal: unable to access: Could not resolve host")
+                return super().fetch()
+
+        result = self.publish("prs/8/jacoco", {"index.html": "new"}, site=self.site(Flaky))
+        self.assertEqual(result.rejected, 1)
+        self.assertEqual(self.remote_files(), {**self.FILES, "prs/8/jacoco/index.html": "new"})
+
+    def test_eight_publishers_at_once_lose_nothing(self):
+        errors = []
+
+        def one(number, site):
+            folder = self.root / f"report{number}"
+            write(folder, {"index.html": f"from publisher {number}"})
+            try:
+                gpp.publish(site, str(folder), f"prs/{number}/jacoco", "a message", attempts=60,
+                            wait=lambda: gpp.random.uniform(0.01, 0.2))
+            except Exception as error:  # noqa: BLE001  # reported below, by the test's own thread
+                errors.append(error)
+
+        threads = [threading.Thread(target=one, args=(n, self.site())) for n in range(101, 109)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(errors, [])
+        expected = {f"prs/{n}/jacoco/index.html": f"from publisher {n}" for n in range(101, 109)}
+        self.assertEqual(self.remote_files(), {**self.FILES, **expected})
+        self.assertEqual(self.commits(), 9)
+
+
+class SafetyTests(SiteCase):
+    def test_a_change_outside_of_the_target_is_caught_before_the_push(self):
+        class Broken(gpp.Site):
+            def _list(self, tree):
+                return {name: head for name, head in super()._list(tree).items() if name != b"CNAME"}
+
+        with self.assertRaisesRegex(gpp.PublishError, "CNAME"):
+            self.publish("prs/8/jacoco", {"index.html": "new"}, site=self.site(Broken))
+        self.assertEqual(self.remote_files(), self.FILES)
+
+
+class SummaryTests(unittest.TestCase):
+    def summary(self, result=gpp.Result("abc123", 57), target="prs/943/jacoco", branch="gh-pages", **kwargs):
+        return gpp.summary("ucsb-cs156/proj-frontiers", branch, target, result, name="Java test coverage", **kwargs)
+
+    def test_it_links_to_the_report_and_explains_it(self):
+        text = self.summary(about="It shows which lines the tests run.", build_result="success")
+        self.assertIn("<https://ucsb-cs156.github.io/proj-frontiers/prs/943/jacoco/>", text)
+        self.assertIn("It shows which lines the tests run.", text)
+        self.assertIn("[index page](https://ucsb-cs156.github.io/proj-frontiers/)", text)
+        self.assertIn("principle of least privilege", text)
+        self.assertNotIn("❌", text)
+        self.assertNotIn("{index}", text)
+
+    def test_a_failed_check_is_told_apart_from_the_publishing(self):
+        text = self.summary(build_result="failure")
+        self.assertIn("The job before this one failed", text)
+        self.assertIn("published anyway", text)
+
+    def test_no_report_after_a_failed_check_does_not_claim_one(self):
+        text = self.summary(result=None, build_result="failure")
+        self.assertIn("Nothing to publish", text)
+        self.assertIn("The job before this one failed", text)
+        self.assertNotIn("published anyway", text)
+
+    def test_a_problem_with_publishing_is_not_blamed_on_the_code(self):
+        text = self.summary(result=None, error="None of the 10 attempts worked.")
+        self.assertIn("not with your code", text)
+        self.assertIn("None of the 10 attempts worked.", text)
+
+    def test_another_branch_than_gh_pages_is_not_on_the_website(self):
+        text = self.summary(branch="scratch").split("<details>")[0]
+        self.assertIn("https://github.com/ucsb-cs156/proj-frontiers/tree/scratch", text)
+        self.assertNotIn("github.io", text)
+
+
+class MainTests(SiteCase):
+    def run_main(self, *args):
+        out = io.StringIO()
+        self.summary_file = self.root / "summary.md"
+        environ = {"GITHUB_STEP_SUMMARY": str(self.summary_file)}
+        with contextlib.redirect_stdout(out), unittest.mock.patch.dict(os.environ, environ):
+            os.environ.pop("GITHUB_RUN_ID", None)
+            code = gpp.main(["--repo", "o/r", "--remote-url", self.url, "--folder", str(self.report), *args])
+        return code, out.getvalue()
+
+    def test_it_says_what_it_published(self):
+        write(self.report, {"index.html": "new"})
+        code, out = self.run_main("--target", "prs/7/jacoco")
+        self.assertEqual(code, 0)
+        self.assertIn("Published 1 files to prs/7/jacoco on gh-pages in commit", out)
+        self.assertEqual(git(self.remote, "log", "-1", "--format=%s", "gh-pages"), "Publish prs/7/jacoco")
+        self.assertIn("Read the report", self.summary_file.read_text())
+
+    def test_nothing_to_publish_is_a_notice_and_not_a_failure(self):
+        code, out = self.run_main("--target", "prs/7/jacoco")
+        self.assertEqual(code, 0)
+        self.assertIn("::notice title=Nothing to publish::", out)
+
+    def test_an_empty_target_is_an_error(self):
+        write(self.report, {"index.html": "new"})
+        code, out = self.run_main("--target", "")
+        self.assertEqual(code, 1)
+        self.assertIn("::error title=Not published::", out)
+        self.assertEqual(self.remote_files(), self.FILES)
+
+
+if __name__ == "__main__":
+    unittest.main()

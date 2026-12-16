@@ -1,7 +1,11 @@
 name: "122-test-gh-pages-deploy-contention: many jobs publish to one branch at once"
 
-# Integration test for the "Deploy 🚀" step used by every workflow in this repo
-# that publishes to gh-pages (01, 04, 12, 13, 14, 32, 33, 34, 37, 38, 52, 53, 54, 55, 56, 58).
+# Integration test for the two ways in which the workflows of this repo publish to
+# gh-pages:
+#
+#   * the "Deploy 🚀" step (01, 04, 13, 14, 32, 33, 34, 37, 38, 52, 53, 54, 55, 56, 58);
+#   * the shared publisher, 05-gh-pages-publish.yml (12), which is to replace
+#     that step everywhere (ucsb-cs156/workflows#50).
 #
 # Several jobs publish to the same scratch branch of THIS repo at the same
 # instant, the way a burst of PR workflows hits gh-pages in a project repo:
@@ -10,14 +14,18 @@ name: "122-test-gh-pages-deploy-contention: many jobs publish to one branch at o
 #   scenario b: six publishers that use our deploy step, plus two "legacy"
 #               publishers that force-push (the local chromatic/javadoc
 #               workflows that still exist in the project repos)
+#   scenario c: ten publishes through 05, which wait for each other in its queue,
+#               while two publishers with our deploy step push to the same branch
+#               from outside of the queue, as long as not every workflow uses 05
 #
-# Each publisher deploys three times: to a folder of its own (like
+# Each publisher with the deploy step deploys three times: to a folder of its own (like
 # prs/<N>/jacoco), to a file at the site root that every publisher writes (like
 # _config.yml in workflow 01), and to a folder that every publisher writes
 # (like two runs for the same PR).
 #
-# The test passes when every publisher's deploy steps succeed, and in scenario
-# a (no force-pushers) nothing that was published got lost.  The Verify job's
+# The test passes when every publisher succeeds, in scenarios a and c (no
+# force-pushers) nothing that was published got lost, and the publishes through 05
+# never ran two at a time.  The Verify job's
 # summary shows how many pushes were rejected and retried, i.e. how hard the
 # publishers actually raced.
 #
@@ -31,6 +39,9 @@ on:
     paths:
       - '.github/workflows/01-gh-pages-pr-table.yml'
       - '.github/workflows/04-gh-pages-rebuild-part-2.yml'
+      - '.github/workflows/05-gh-pages-publish.yml'
+      - 'python/gh_pages_publish.py'
+      - 'python/gh_pages_prune.py' # 05 uses a part of it
       - '.github/workflows/12-backend-jacoco.yml'
       - '.github/workflows/13-backend-incremental-pitest.yml'
       - '.github/workflows/14-backend-pitest.yml'
@@ -70,7 +81,7 @@ jobs:
           echo "Scratch branch for ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Safe to delete." > README.md
           git add README.md
           git commit --quiet -m "Scratch branch for contention test run ${GITHUB_RUN_ID}"
-          git push origin "HEAD:refs/heads/${SCRATCH}-a" "HEAD:refs/heads/${SCRATCH}-b"
+          git push origin "HEAD:refs/heads/${SCRATCH}-a" "HEAD:refs/heads/${SCRATCH}-b" "HEAD:refs/heads/${SCRATCH}-c"
       - name: Pick the instant at which every publisher starts deploying
         id: go
         run: echo "go=$(( $(date +%s) + 90 ))" >> "$GITHUB_OUTPUT"
@@ -85,6 +96,9 @@ jobs:
       matrix:
         scenario: [a, b]
         n: [1, 2, 3, 4, 5, 6]
+        include:
+          - { scenario: c, n: 7 }
+          - { scenario: c, n: 8 }
     env:
       BRANCH: zz-test-gh-pages-contention-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}
       N: ${{ matrix.n }}
@@ -149,6 +163,60 @@ jobs:
             target-folder: common/report
             force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
             attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
+
+  reports-for-the-queue:
+    name: Make the reports that 05 publishes
+    needs: [setup]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - name: Generate something to publish
+        env:
+          N: ${{ matrix.n }}
+        run: |
+          mkdir report
+          for i in $(seq 1 30); do
+            echo "<html><body>report page $i from publisher queued-${N}, generated $(date -u +%FT%T.%NZ)</body></html>" > "report/page$i.html"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: report-${{ matrix.n }}
+          path: report
+
+  queued:
+    name: queued ${{ matrix.n }} (scenario c)
+    needs: [setup, reports-for-the-queue]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # a folder of its own
+          - { n: 1, target: prs/101/report, clean: true }
+          - { n: 2, target: prs/102/report, clean: true }
+          - { n: 3, target: prs/103/report, clean: true }
+          - { n: 4, target: prs/104/report, clean: true }
+          # a folder that the others write too, the two outside of the queue included
+          - { n: 5, target: common/report, clean: true }
+          - { n: 6, target: common/report, clean: true }
+          - { n: 7, target: common/report, clean: true }
+          # the whole site, without removing anything (like workflow 01)
+          - { n: 8, target: ., clean: false }
+          - { n: 9, target: ., clean: false }
+          # a run that made no report: nothing happens, and the job is green
+          - { n: 10, target: prs/101/report, clean: true }
+    permissions:
+      contents: write
+    uses: ./.github/workflows/05-gh-pages-publish.yml
+    with:
+      ARTIFACT: report-${{ matrix.n }}
+      TARGET: ${{ matrix.target }}
+      CLEAN: ${{ matrix.clean }}
+      NAME: Test report ${{ matrix.n }}
+      BRANCH: zz-test-gh-pages-contention-${{ github.run_id }}-${{ github.run_attempt }}-c
 
   legacy-force-pusher:
     # Mimics the local 53/55 chromatic and 56/58 javadoc workflows in the
@@ -219,7 +287,7 @@ jobs:
 
   verify:
     name: Verify
-    needs: [setup, publisher, legacy-force-pusher]
+    needs: [setup, publisher, queued, legacy-force-pusher]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     env:
@@ -256,6 +324,28 @@ jobs:
           echo "::error::publisher jobs: ${{ needs.publisher.result }}"
           exit 1
 
+      - name: Every publish through 05 must have succeeded, and they must have taken turns
+        if: ${{ !cancelled() }}
+        env:
+          RESULT: ${{ needs.queued.result }}
+        run: |
+          bad=0
+          if [ "${RESULT}" != success ]; then echo "::error::publishes through 05: ${RESULT}"; bad=1; fi
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" --paginate \
+            --jq '.jobs[] | select(.name | startswith("queued ")) | [.started_at, .completed_at, .name] | @tsv' | sort > queued.tsv
+          cat queued.tsv
+          {
+            echo "### Publishes through 05, in the order in which they ran"
+            echo ""
+            echo "| started | finished | job |"
+            echo "|---|---|---|"
+            awk -F'\t' '{ print "| " $1 " | " $2 " | " $3 " |" }' queued.tsv
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$(wc -l < queued.tsv)" -ne 10 ]; then echo "::error::expected 10 publishes through 05"; bad=1; fi
+          # The times have the same length and form, so they can be compared as text.
+          if ! awk -F'\t' 'NR > 1 && $1 < before { print "::error::" $3 " started before the one ahead of it had finished"; bad = 1 } { before = $2 } END { exit bad }' queued.tsv; then bad=1; fi
+          exit "${bad}"
+
       - name: Check out the scenario a branch
         if: ${{ !cancelled() }}
         uses: actions/checkout@v7
@@ -286,6 +376,41 @@ jobs:
           fi
           exit "${bad}"
 
+      - name: Check out the scenario c branch
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SCRATCH }}-c
+          fetch-depth: 0
+
+      - name: Scenario c (05, and others outside of its queue) must not lose anything
+        if: ${{ !cancelled() }}
+        run: |
+          bad=0
+          check() {
+            if ! grep -q "from publisher $2," "$1" 2>/dev/null; then echo "::error::missing or wrong content: $1"; bad=1; fi
+          }
+          for n in 1 2 3 4; do check "prs/10${n}/report/page30.html" "queued-${n}"; done
+          for n in 7 8; do check "prs/${n}/report/page30.html" "${n}"; done
+          test -f _config.yml || { echo "::error::_config.yml is missing"; bad=1; }
+          test -f README.md || { echo "::error::README.md is missing: a publish to the whole site removed it"; bad=1; }
+          # Each of these folders must be one publisher's complete report, never a mixture.
+          for folder in common/report .; do
+            count=$(find "${folder}" -maxdepth 1 -name 'page*.html' | wc -l)
+            writers=$(grep -ho "from publisher [a-z0-9-]*" "${folder}"/page*.html | sort -u | wc -l)
+            if [ "${count}" -ne 30 ] || [ "${writers}" -ne 1 ]; then
+              echo "::error::${folder}: ${count} pages from ${writers} publishers, expected 30 from 1"; bad=1
+            fi
+          done
+          # 1 initial commit + 2 publishers x 3 deploys + 9 publishes through 05.
+          commits=$(git rev-list --count HEAD)
+          merges=$(git rev-list --count --merges HEAD)
+          echo "commits=${commits} merges=${merges}"
+          if [ "${commits}" -ne 16 ] || [ "${merges}" -ne 0 ]; then
+            echo "::error::expected 16 commits and 0 merges on the scenario c branch, found ${commits} and ${merges}"; bad=1
+          fi
+          exit "${bad}"
+
   cleanup:
     name: Delete scratch branches
     needs: [verify]
@@ -295,4 +420,4 @@ jobs:
       SCRATCH: zz-test-gh-pages-contention-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
-      - run: git push origin --delete "${SCRATCH}-a" "${SCRATCH}-b" || true
+      - run: git push origin --delete "${SCRATCH}-a" "${SCRATCH}-b" "${SCRATCH}-c" || true

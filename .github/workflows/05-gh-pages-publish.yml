@@ -1,0 +1,138 @@
+# Publishes one report to a project's GitHub Pages site (the branch gh-pages).
+#
+# The other workflows that make reports call this one as their last job, and do
+# not write to gh-pages themselves (ucsb-cs156/workflows#50).  So far only
+# 12-backend-jacoco.yml does; the others follow.  Project repos do not call it.
+#
+# What this is for:
+#
+#   * One at a time.  Every publish of a repository waits in the same queue (the
+#     concurrency group below), so none is rejected because another one was faster.
+#   * Least privilege.  The job that builds and tests runs the code of a pull
+#     request and of every package that the project uses, so it should only be able
+#     to read the repository.  This job can write to it, and runs none of that code:
+#     to it, the report is data.
+#   * An explanation for students, in the summary of the run.
+#
+# The work is done by python/gh_pages_publish.py.  If something outside the
+# queue pushes at the same moment, the script starts over from the new tip; it
+# never forces a push.
+#
+# How to call it, from a workflow of this repository:
+#
+#   permissions:
+#     contents: read               # for the job that builds
+#
+#   jobs:
+#     build:
+#       ...                        # its last step uploads the report as an artifact
+#     publish:
+#       needs: [build]
+#       if: ${{ !cancelled() && needs.build.result != 'cancelled' }}
+#       permissions:
+#         contents: write
+#       uses: $/.github/workflows/05-gh-pages-publish.yml
+#       with:
+#         ARTIFACT: jacoco-report
+#         TARGET: ${{ github.event.pull_request.number && format('prs/{0}/jacoco', github.event.pull_request.number) || 'jacoco' }}
+#         NAME: Java test coverage (JaCoCo)
+#         ABOUT: One or two sentences that say what the report shows.
+#         BUILD_RESULT: ${{ needs.build.result }}
+#
+# Do not take TARGET from an output of the job that builds: the code that runs
+# there could then choose which part of the site is replaced.
+#
+# When the run has no such artifact, nothing is published and the job is still
+# green.  Do not skip the job instead: 00-all-checks-pass.yml counts a skipped
+# check as a failed one.
+
+name: "05-gh-pages-publish: Publish a report to the GitHub Pages site"
+
+on:
+  workflow_call:
+    inputs:
+      ARTIFACT:
+        description: Name of the artifact of this run that holds the report.
+        required: true
+        type: string
+      TARGET:
+        description: Folder of the site that the report goes to, such as jacoco or prs/12/jacoco. A dot means the whole site.
+        required: true
+        type: string
+      CLEAN:
+        description: Remove files in that folder that are not part of the report.
+        required: false
+        type: boolean
+        default: true
+      NAME:
+        description: What the summary of the run calls the report.
+        required: true
+        type: string
+      ABOUT:
+        description: A sentence or two for the summary, for students, that say what the report shows.
+        required: false
+        type: string
+        default: ''
+      BUILD_RESULT:
+        description: The result of the job that made the report. When it is failure, the summary says where to look.
+        required: false
+        type: string
+        default: ''
+      BRANCH:
+        description: Branch to publish to. Only the test workflow (122) sets this.
+        required: false
+        type: string
+        default: gh-pages
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Publish to gh-pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One queue per repository and branch.  queue: max lets up to 100 publishes
+    # wait, first come, first served; the default would CANCEL the one that waits
+    # when a third one arrives, and its report would be lost.
+    # NOTE: actionlint does not know the queue key yet; see 120-workflow-linter.yml.
+    concurrency:
+      group: ${{ inputs.BRANCH }}-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
+
+    steps:
+      # job.workflow_* is this repository (ucsb-cs156/workflows), at the commit that
+      # this file comes from, so the script and the workflow always fit together.
+      - name: Get the script that publishes
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: workflows
+          sparse-checkout: python
+          persist-credentials: false
+
+      # With pattern, and not name, a run without the artifact is not an error.
+      - name: Get the report that the job before this one made
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.ARTIFACT }}
+          merge-multiple: true
+          path: report
+
+      - name: Publish the report 🚀
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.TARGET }}
+          NAME: ${{ inputs.NAME }}
+          ABOUT: ${{ inputs.ABOUT }}
+          BUILD_RESULT: ${{ inputs.BUILD_RESULT }}
+          BRANCH: ${{ inputs.BRANCH }}
+          CLEAN: ${{ inputs.CLEAN }}
+        run: |
+          keep=()
+          if [ "${CLEAN}" != true ]; then keep=(--keep); fi
+          python3 workflows/python/gh_pages_publish.py --repo "${GITHUB_REPOSITORY}" --branch "${BRANCH}" \
+            --folder report --target "${TARGET}" "${keep[@]}" \
+            --name "${NAME}" --about "${ABOUT}" --build-result "${BUILD_RESULT}"
