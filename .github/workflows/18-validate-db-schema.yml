@@ -21,6 +21,10 @@ on:
         required: false
         type: string
         default: 'temurin'
+      WEBHOOK_SECRET:
+        required: false
+        type: string
+        default: ''
       TIMEOUT:
         required: false
         type: number
@@ -45,6 +49,8 @@ jobs:
          cache-dependency-path: 'pom.xml' 
   
     - name: Start the application, which checks the schema against the entities
+      env:
+         WEBHOOK_SECRET: ${{ inputs.WEBHOOK_SECRET }}
       run: |
         # Where Maven's output goes as well, to find out what went wrong.
         LOG="${RUNNER_TEMP}/application.log"
