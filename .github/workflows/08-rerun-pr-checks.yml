@@ -69,7 +69,7 @@ on:
       which:
         description: "Which finished runs to re-run"
         type: choice
-        default: all finished
+        default: failed or cancelled only
         options:
           - all finished
           - failed or cancelled only
