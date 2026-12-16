@@ -1,0 +1,115 @@
+# Builds the Storybook of a pull request and publishes it to the repo's GitHub
+# Pages site, at prs/<PR number>/storybook/ (ucsb-cs156/workflows#119).
+#
+# Example wrapper, .github/workflows/54-storybook-pr.yml in a project repo:
+#
+#   name: "54-storybook-pr: Publish the Storybook of a pull request"
+#   on:
+#     workflow_dispatch:
+#     pull_request:
+#       branches: [ main ]
+#       paths:
+#         - frontend/**
+#         - .github/workflows/54-storybook-pr.yml
+#   concurrency:
+#     group: ${{ github.workflow }}-${{ github.ref }}
+#     cancel-in-progress: true
+#   permissions:
+#     contents: write # publish to the gh-pages branch
+#     pull-requests: read # a manual run looks up the pull request of its branch
+#   jobs:
+#     storybook-pr:
+#       uses: ucsb-cs156/workflows/.github/workflows/54-storybook-pr.yml@main
+#
+# This is the Storybook to look at while working on a pull request.  It runs on
+# every push, and costs nothing.  Chromatic, which compares pictures of the stories
+# and bills for each picture, is workflow 55; a person starts it by hand when the
+# pull request is ready for code review.
+#
+# The stories must work in a subfolder of a site; see the comment at the top of
+# 52-storybook-main-branch.yml for what that needs in frontend/.storybook/preview.jsx.
+#
+# What is built is the newest commit of the branch, as in workflow 55, and not its
+# merge with main.  A manual run is started on a branch, and publishes to the folder
+# of the open pull request of that branch.
+
+name: "54-storybook-pr: Publish the Storybook of a pull request"
+
+on:
+  workflow_call:
+    inputs:
+      TIMEOUT:
+        required: false
+        type: number
+        default: 20
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  storybook-pr:
+    name: Storybook (PR)
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.TIMEOUT }}
+
+    steps:
+      - name: Find the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }} # empty in a manual run
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          number="${NUMBER}"
+          if [ -z "${number}" ]; then
+            number=$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${BRANCH}" --state open \
+                       --json number --jq '.[0].number // empty')
+          fi
+          if [ -z "${number}" ]; then
+            echo "::error title=No pull request::There is no open pull request for branch '${BRANCH}', so there is no place to publish its Storybook. Under 'Run workflow', choose the branch of your pull request."
+            exit 1
+          fi
+          echo "Pull request ${number}"
+          echo "number=${number}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: 'frontend/package.json'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ./frontend
+        run: npm ci
+
+      - name: Build the Storybook
+        working-directory: ./frontend
+        run: npx storybook build --disable-telemetry --output-dir storybook-static
+
+      # No `always()` here: when the build fails, the Storybook on the site stays.
+      - name: Deploy 🚀
+        uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
+        with:
+          action: JamesIves/github-pages-deploy-action@v4
+          attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
+          attempt_delay: 5000 # ms between attempts
+          with: |
+            branch: gh-pages # The branch the action should deploy to.
+            folder: frontend/storybook-static # source
+            clean: true # Automatically remove deleted files from the deploy branch
+            target-folder: prs/${{ steps.pr.outputs.number }}/storybook # The folder that we serve the Storybook from
+            force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
+            attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
+
+      - name: Say where the Storybook is
+        env:
+          ADDRESS: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/prs/${{ steps.pr.outputs.number }}/storybook/
+        run: |
+          echo "The Storybook of this pull request: <${ADDRESS}> (GitHub needs a minute or two to update the site)" >> "${GITHUB_STEP_SUMMARY}"

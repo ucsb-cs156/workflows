@@ -1,0 +1,218 @@
+name: "126-test-gh-pages-prune: the folders of closed pull requests are removed, and nothing else"
+
+# Integration test for python/gh_pages_prune.py, which workflow 01 runs to
+# remove the prs/<number>/ folders of closed pull requests from a gh-pages
+# branch (ucsb-cs156/workflows#63).
+#
+# The unit tests (python/test_gh_pages_prune.py, run by workflow 121) cover the
+# rules and the git part against a local repository.  This test runs the script
+# against GitHub itself: real pull requests of THIS repository, and scratch
+# branches of this repository that stand in for gh-pages.
+#
+# Each scratch branch is seeded with a small site that has a folder under prs/
+# for
+#
+#   an open pull request                         must stay
+#   two pull requests closed long ago            must go
+#   a pull request closed within the last days   must stay (grace period)
+#   an issue number, and a number never used     must stay, and be reported
+#   prs/javadoc and prs/null                     must go (known leftovers)
+#   prs/notes                                    must stay, and be reported
+#
+# and three scenarios are run:
+#
+#   a  a real run             the four folders go, in one commit; all else stays
+#   b  a dry run              nothing changes
+#   c  a real run with --max 1   exactly one folder goes
+#
+# A kind of pull request that this repository does not have at the moment (for
+# example none closed in the last days) is left out, and the test says so.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'python/gh_pages_prune.py'
+      - '.github/workflows/126-test-gh-pages-prune.yml'
+      - '.github/workflows/01-gh-pages-pr-table.yml'
+
+permissions:
+  contents: write # push and delete the scratch branches
+  pull-requests: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  SCRATCH: zz-test-gh-pages-prune-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  test:
+    name: Run the script against scratch branches
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Pick the pull requests that the test uses
+        id: pick
+        run: |
+          week_ago=$(date -u -d '8 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          recent_from=$(date -u -d '5 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          open=$(gh pr list --state open --limit 1 --json number --jq '.[0].number // empty')
+          closed=$(gh pr list --state closed --limit 200 --json number,closedAt)
+          old=$(echo "${closed}" | jq -r --arg t "${week_ago}" '[.[] | select(.closedAt < $t) | .number] | sort | .[0] // empty')
+          old2=$(echo "${closed}" | jq -r --arg t "${week_ago}" '[.[] | select(.closedAt < $t) | .number] | sort | .[1] // empty')
+          recent=$(echo "${closed}" | jq -r --arg t "${recent_from}" '[.[] | select(.closedAt > $t) | .number] | sort | .[0] // empty')
+          # an issue that is not a pull request
+          issue=$(gh issue list --state all --limit 1 --json number --jq '.[0].number // empty')
+          if [ -z "${old}" ] || [ -z "${old2}" ]; then
+            echo "::error::This test needs two pull requests of this repository that were closed more than a week ago."
+            exit 1
+          fi
+          {
+            echo "open=${open}"
+            echo "old=${old}"
+            echo "old2=${old2}"
+            echo "recent=${recent}"
+            echo "issue=${issue}"
+          } >> "$GITHUB_OUTPUT"
+          echo "open: ${open:-none}   closed long ago: ${old} and ${old2}   closed recently: ${recent:-none}   an issue: ${issue:-none}"
+          [ -n "${open}" ] || echo "::notice::No pull request is open, so the 'open pull request' folder is left out."
+          [ -n "${recent}" ] || echo "::notice::No pull request was closed in the last 5 days, so the 'grace period' folder is left out."
+
+      - name: Seed three scratch branches with a small site
+        env:
+          OPEN: ${{ steps.pick.outputs.open }}
+          OLD: ${{ steps.pick.outputs.old }}
+          OLD2: ${{ steps.pick.outputs.old2 }}
+          RECENT: ${{ steps.pick.outputs.recent }}
+          ISSUE: ${{ steps.pick.outputs.issue }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          start=$(git rev-parse HEAD)
+          git checkout --quiet --orphan scratch
+          git rm -rf --quiet .
+          echo "Scratch branch for ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Safe to delete." > README.md
+          echo "the index page" > index.md
+          mkdir -p javadoc
+          echo "javadoc for main" > javadoc/index.html
+          for name in "${OPEN}" "${OLD}" "${OLD2}" "${RECENT}" "${ISSUE}" 99999 javadoc null notes; do
+            [ -n "${name}" ] || continue
+            mkdir -p "prs/${name}/jacoco"
+            echo "report for ${name}" > "prs/${name}/jacoco/index.html"
+          done
+          git add -A
+          git commit --quiet -m "A small site for the prune test"
+          for s in a b c; do
+            git push --quiet origin "scratch:refs/heads/${SCRATCH}-${s}"
+          done
+          git checkout --quiet --detach "${start}"
+          git ls-tree -r --name-only scratch
+
+      - name: "Scenario a: a real run"
+        run: |
+          set -o pipefail
+          python3 python/gh_pages_prune.py --repo "${GITHUB_REPOSITORY}" --branch "${SCRATCH}-a" | tee a.out
+
+      - name: "Scenario b: a dry run"
+        run: |
+          set -o pipefail
+          python3 python/gh_pages_prune.py --repo "${GITHUB_REPOSITORY}" --branch "${SCRATCH}-b" --dry-run | tee b.out
+
+      - name: "Scenario c: a real run that may remove one folder"
+        run: |
+          set -o pipefail
+          python3 python/gh_pages_prune.py --repo "${GITHUB_REPOSITORY}" --branch "${SCRATCH}-c" --max 1 | tee c.out
+
+      - name: Check the three branches
+        env:
+          OPEN: ${{ steps.pick.outputs.open }}
+          OLD: ${{ steps.pick.outputs.old }}
+          OLD2: ${{ steps.pick.outputs.old2 }}
+          RECENT: ${{ steps.pick.outputs.recent }}
+          ISSUE: ${{ steps.pick.outputs.issue }}
+        run: |
+          git fetch --quiet origin \
+            "refs/heads/${SCRATCH}-a:refs/remotes/origin/scenario-a" \
+            "refs/heads/${SCRATCH}-b:refs/remotes/origin/scenario-b" \
+            "refs/heads/${SCRATCH}-c:refs/remotes/origin/scenario-c"
+          failures=0
+          bad() {
+            echo "::error::$1"
+            failures=$((failures + 1))
+          }
+          # there <scenario> <path>: the file is on the branch, unchanged
+          there() {
+            if [ "$(git rev-parse --quiet --verify "origin/scenario-$1:$2")" = "$(git rev-parse "scratch:$2")" ]; then
+              echo "ok  $1  still there  $2"
+            else
+              bad "scenario $1: $2 should still be on the branch, unchanged"
+            fi
+          }
+          # gone <scenario> <folder>: nothing is at that path
+          gone() {
+            if git cat-file -e "origin/scenario-$1:$2" 2>/dev/null; then
+              bad "scenario $1: $2 should have been removed"
+            else
+              echo "ok  $1  removed      $2"
+            fi
+          }
+          commits() {
+            found=$(git rev-list --count "origin/scenario-$1")
+            if [ "${found}" -eq "$2" ]; then
+              echo "ok  $1  ${found} commit(s) on the branch"
+            else
+              bad "scenario $1: expected $2 commit(s) on the branch, found ${found}"
+            fi
+          }
+          says() {
+            if grep -qF -- "$2" "$1.out"; then echo "ok  $1  reports      $2"; else bad "scenario $1: the report should say: $2"; fi
+          }
+
+          # --- a: a real run ---
+          commits a 2
+          gone a "prs/${OLD}"
+          gone a "prs/${OLD2}"
+          gone a prs/javadoc
+          gone a prs/null
+          for path in README.md index.md javadoc/index.html prs/99999/jacoco/index.html prs/notes/jacoco/index.html; do
+            there a "${path}"
+          done
+          for name in "${OPEN}" "${RECENT}" "${ISSUE}"; do
+            [ -z "${name}" ] || there a "prs/${name}/jacoco/index.html"
+          done
+          says a "| \`prs/${OLD}/\` | removed |"
+          says a "| \`prs/javadoc/\` | removed | a leftover of an old workflow |"
+          says a "| \`prs/99999/\` | left alone: there is no pull request with this number |"
+          says a "| \`prs/notes/\` | left alone: not a pull request number |"
+          [ -z "${ISSUE}" ] || says a "| \`prs/${ISSUE}/\` | left alone: there is no pull request with this number |"
+          [ -z "${RECENT}" ] || says a "| \`prs/${RECENT}/\` | kept: closed too recently |"
+
+          # --- b: a dry run ---
+          commits b 1
+          if [ "$(git rev-parse origin/scenario-b)" = "$(git rev-parse scratch)" ]; then
+            echo "ok  b  the branch is exactly as it was seeded"
+          else
+            bad "scenario b: a dry run must not change the branch"
+          fi
+          says b "Dry run: nothing was changed."
+          says b "| \`prs/${OLD}/\` | would be removed |"
+
+          # --- c: at most one folder ---
+          commits c 2
+          gone c "prs/${OLD}"
+          there c "prs/${OLD2}/jacoco/index.html"
+          there c prs/javadoc/jacoco/index.html
+          there c prs/null/jacoco/index.html
+          says c "- 1 removed"
+          says c "the limit of 1 per run was reached"
+
+          if [ "${failures}" -gt 0 ]; then
+            echo "::error::${failures} check(s) failed."
+            exit 1
+          fi
+          echo "All checks passed."
+
+      - name: Delete the scratch branches
+        if: always()
+        run: git push --quiet origin --delete "${SCRATCH}-a" "${SCRATCH}-b" "${SCRATCH}-c" || true

@@ -69,7 +69,64 @@ jobs:
     # main branch changes
 
     - name: Pitest
-      run: mvn -ntp -B pitest:mutationCoverage -DmutationThreshold=100 -Dthreads="$(nproc)" -DjvmArgs="-XX:TieredStopAtLevel=1"
+      id: pitest
+      run: mvn -ntp -B org.pitest:pitest-maven:mutationCoverage -DmutationThreshold=100 -Dthreads="$(nproc)" -DjvmArgs="-XX:TieredStopAtLevel=1"
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
+    # For the index page of the site, which marks the Pitest link with a check or a
+    # cross (ucsb-cs156/workflows#84; docs-index/index.md says how the page reads
+    # the file).  The file goes into the report's folder, so it is published
+    # together with the report and replaces the result of the previous run.
+    # It is written whenever the job was not cancelled, also when Pitest did not
+    # run because an earlier step failed: the folder that is published then holds
+    # the result alone, which takes an older report, and its older check, off the
+    # site.  "written" is true when the report is there and is what its name says.
+    # The "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together.
+    - name: Record whether Pitest passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.pitest.outcome }}
+        FOLDER: target/pit-reports
+        REPORT: index.html
+        MARKER: Pit Test Coverage Report
+        SCORE: pitest # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
     - name: Upload Pitest History to Artifacts
       if: always() # always upload artifacts, even if tests fail
       uses: actions/upload-artifact@v7

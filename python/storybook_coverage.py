@@ -20,9 +20,16 @@ the job summary so that it shows up on the workflow run page.  With
 ``--html-out PATH`` it also writes a standalone HTML version of the report,
 suitable for publishing to a GitHub Pages site.
 
-Exit status is 0 unless ``--fail-on-missing`` is given (or the environment
-variable ``FAIL_ON_MISSING_STORIES`` is ``true``), in which case the exit
-status is 1 whenever at least one component is missing a story.
+Exit status is 0 unless the check fails, which it does in two cases (the
+reports are written either way):
+
+- ``--min-coverage PERCENT`` is given and the share of components that have a
+  story is below it (ucsb-cs156/workflows#114).  PERCENT is from 0 to 100: a
+  value below 0 counts as 0, and one above 100 counts as 100.  The default, 0,
+  never fails.
+- ``--fail-on-missing`` is given (or the environment variable
+  ``FAIL_ON_MISSING_STORIES`` is ``true``) and at least one component is
+  missing a story; the same as ``--min-coverage 100``.
 
 This script lives in the ucsb-cs156/workflows repository and is run by the
 reusable workflow ``.github/workflows/37-frontend-storybook-coverage.yml``
@@ -32,6 +39,7 @@ Usage (from the root of a project repo, with this repo checked out alongside):
 
     python3 path/to/workflows/python/storybook_coverage.py
     python3 path/to/workflows/python/storybook_coverage.py --fail-on-missing
+    python3 path/to/workflows/python/storybook_coverage.py --min-coverage 80
     python3 path/to/workflows/python/storybook_coverage.py --dir main/layouts:stories/layouts
     python3 path/to/workflows/python/storybook_coverage.py --html-out site/index.html --label "PR 123"
 """
@@ -41,6 +49,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import html
+import math
 import os
 import sys
 from dataclasses import dataclass, field
@@ -115,6 +124,44 @@ def _relative_files(root: Path) -> list[str]:
     )
 
 
+def clamp_percent(value: float) -> float:
+    """A minimum coverage, brought into 0 to 100."""
+    return min(100.0, max(0.0, value))
+
+
+def meets_minimum(covered: int, total: int, min_coverage: float) -> bool:
+    """
+    Whether covered out of total components reaches min_coverage percent.
+    With no component at all, the coverage is 100%, as in the report.
+    Compared without division, so that e.g. 4 of 5 meets a minimum of 80.
+    """
+    if total == 0:
+        return True
+    return covered * 100 >= min_coverage * total
+
+
+def _format_minimum(min_coverage: float) -> str:
+    """80 for 80.0, 80.5 for 80.5."""
+    return f"{min_coverage:g}"
+
+
+def _minimum_sentence(covered: int, total: int, min_coverage: float | None) -> tuple[str, bool] | None:
+    """
+    The sentence of the report about the minimum coverage, and whether the
+    coverage meets it; None when there is no minimum (None or 0).
+    """
+    if not min_coverage:
+        return None
+    minimum = _format_minimum(min_coverage)
+    if meets_minimum(covered, total, min_coverage):
+        return f"The minimum coverage is {minimum}%, and this meets it.", True
+    return (
+        f"The minimum coverage is {minimum}%, and this is below it, "
+        "so the check fails.",
+        False,
+    )
+
+
 def analyze_pair(
     src_root: Path,
     main_dir: str,
@@ -157,8 +204,13 @@ def analyze(
     return [analyze_pair(src_root, m, s, include_js) for m, s in dir_pairs]
 
 
-def render_markdown(results: list[PairResult], src_root: Path) -> str:
-    """Render the coverage report as GitHub-flavoured Markdown."""
+def render_markdown(
+    results: list[PairResult], src_root: Path, min_coverage: float | None = None
+) -> str:
+    """
+    Render the coverage report as GitHub-flavoured Markdown.  With a
+    min_coverage above 0, the report also says whether the coverage meets it.
+    """
     total = sum(r.total for r in results)
     covered = sum(len(r.covered) for r in results)
     missing = sum(len(r.missing) for r in results)
@@ -172,6 +224,11 @@ def render_markdown(results: list[PairResult], src_root: Path) -> str:
         f"({percent:.1f}%). Missing: {missing}.**"
     )
     lines.append("")
+    minimum = _minimum_sentence(covered, total, min_coverage)
+    if minimum is not None:
+        sentence, met = minimum
+        lines.append(f"{':white_check_mark:' if met else ':x:'} {sentence}")
+        lines.append("")
     lines.append("| Directory | Covered | Missing | Coverage |")
     lines.append("|-----------|--------:|--------:|---------:|")
     for r in results:
@@ -235,6 +292,7 @@ tbody tr:nth-child(even) { background: #f7f7f7; }
 code { font-size: 0.95em; }
 .ok { color: #1a7f37; }
 .missing { color: #b35900; }
+.below { color: #b30000; font-weight: bold; }
 .meta { color: #555; font-size: 0.9em; }
 """
 
@@ -254,12 +312,18 @@ def render_html(
     src_root: Path,
     label: str = "",
     generated_at: datetime.datetime | None = None,
+    min_coverage: float | None = None,
 ) -> str:
     """Render the coverage report as a standalone HTML page.
 
     ``label`` (e.g. ``"main"`` or ``"PR 123"``) is shown in the title.  The
     page also records when it was generated and, when running in GitHub
-    Actions, links back to the workflow run that produced it.
+    Actions, links back to the workflow run that produced it.  With a
+    ``min_coverage`` above 0, it also says whether the coverage meets it.
+
+    python/report_score.py reads the "Overall: <covered> of <total>
+    components have a story" sentence, for the number on the index page of
+    the site: change them together.
     """
     esc = html.escape
     total = sum(r.total for r in results)
@@ -296,6 +360,13 @@ def render_html(
         f"<p><strong>Overall: {covered} of {total} components have a story "
         f"({percent:.1f}%). Missing: {missing}.</strong></p>"
     )
+    minimum = _minimum_sentence(covered, total, min_coverage)
+    if minimum is not None:
+        sentence, met = minimum
+        if met:
+            out.append(f'<p class="ok">&#x2705; {esc(sentence)}</p>')
+        else:
+            out.append(f'<p class="below">&#x274C; {esc(sentence)}</p>')
     out.append("<table>")
     out.append(
         "<thead><tr><th>Directory</th><th>Covered</th><th>Missing</th>"
@@ -374,6 +445,17 @@ def _parse_dir_pair(value: str) -> tuple[str, str]:
     return main_dir.strip("/"), stories_dir.strip("/")
 
 
+def _parse_percent(value: str) -> float:
+    """A number for --min-coverage; brought into 0 to 100 later, in main."""
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a percentage, got {value!r}")
+    if math.isnan(number):
+        raise argparse.ArgumentTypeError(f"expected a percentage, got {value!r}")
+    return number
+
+
 def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
@@ -415,6 +497,17 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--min-coverage",
+        type=_parse_percent,
+        default=0.0,
+        metavar="PERCENT",
+        help=(
+            "Exit with status 1 if the share of components that have a story "
+            "is below PERCENT, from 0 to 100 (a value below 0 counts as 0, and "
+            "one above 100 as 100).  Default 0, which never fails."
+        ),
+    )
+    parser.add_argument(
         "--no-summary",
         action="store_true",
         help="Do not append the report to $GITHUB_STEP_SUMMARY even if set",
@@ -438,9 +531,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    min_coverage = clamp_percent(args.min_coverage)
+    if min_coverage != args.min_coverage:
+        print(
+            f"Note: a minimum coverage of {_format_minimum(args.min_coverage)}% "
+            f"counts as {_format_minimum(min_coverage)}%.",
+            file=sys.stderr,
+        )
+
     dir_pairs = args.dir_pairs or DEFAULT_DIR_PAIRS
     results = analyze(args.src_root, dir_pairs, include_js=args.include_js)
-    report = render_markdown(results, args.src_root)
+    report = render_markdown(results, args.src_root, min_coverage=min_coverage)
 
     print(report)
 
@@ -453,19 +554,33 @@ def main(argv: list[str] | None = None) -> int:
     if args.html_out is not None:
         args.html_out.parent.mkdir(parents=True, exist_ok=True)
         args.html_out.write_text(
-            render_html(results, args.src_root, label=args.label), encoding="utf-8"
+            render_html(
+                results, args.src_root, label=args.label, min_coverage=min_coverage
+            ),
+            encoding="utf-8",
         )
         print(f"\nWrote HTML report to {args.html_out}", file=sys.stderr)
 
     missing = sum(len(r.missing) for r in results)
+    covered = sum(len(r.covered) for r in results)
+    total = covered + missing
+    failed = False
     if args.fail_on_missing and missing > 0:
         print(
             f"\nFAIL: {missing} component(s) are missing stories "
             "(fail-on-missing is enabled).",
             file=sys.stderr,
         )
-        return 1
-    return 0
+        failed = True
+    if not meets_minimum(covered, total, min_coverage):
+        print(
+            f"\nFAIL: {covered} of {total} components have a story "
+            f"({100.0 * covered / total:.1f}%), below the minimum coverage of "
+            f"{_format_minimum(min_coverage)}%.",
+            file=sys.stderr,
+        )
+        failed = True
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

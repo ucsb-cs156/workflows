@@ -54,6 +54,14 @@ jobs:
         run: |
           mkdir -p frontend/reports
 
+      # The results of the newest finished run on main, so that Stryker only
+      # re-tests what changed since.  Any finished run, not only one that
+      # passed: a run that fell short of the break threshold still uploads
+      # complete results, and in a repo whose main is below the threshold no
+      # run passes, so with the default (success) every run started from
+      # scratch (ucsb-cs156/workflows#105).  "completed" is compared with each
+      # run's status as well as its conclusion, so it matches every finished
+      # run; search_artifacts skips the runs that have no such file.
       - name: Download artifact
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
@@ -63,6 +71,8 @@ jobs:
           branch: main
           name: stryker-incremental-main.json
           path: frontend/reports
+          workflow_conclusion: completed
+          search_artifacts: true
           check_artifacts: true
           if_no_artifact_found: warn
 
@@ -73,8 +83,71 @@ jobs:
         run: npx tsc -b
         working-directory: ./frontend
 
-      - run: npx stryker run --incremental --incrementalFile reports/stryker-incremental-main.json
+      # The scripts for the steps below: one that lets Stryker test again the
+      # survivors that no test covers (ucsb-cs156/workflows#110), and one that
+      # reads the report's score (ucsb-cs156/workflows#96).  If this fails,
+      # Stryker reuses its old results as it did before, and the page shows no
+      # score; nothing else changes.
+      - name: Get the scripts for Stryker's results
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with:
+          repository: ucsb-cs156/workflows
+          ref: main
+          path: .ucsb-cs156-workflows
+          sparse-checkout: python
+
+      # Stryker reuses the old "Survived" of a mutant that no test covers (code
+      # that runs once, when a module is loaded) until that line of code
+      # changes, even after a new test kills it.  Removing those results from
+      # the file makes Stryker test them again (ucsb-cs156/workflows#110).  The
+      # same step is in 02-gh-pages-rebuild.yml, twice.  Change them together.
+      - name: Let Stryker test again the survivors that no test covers
+        continue-on-error: true
         working-directory: ./frontend
+        run: |
+          script=../.ucsb-cs156-workflows/python/stryker_retest_static_survivors.py
+          if [ -f "${script}" ]; then python3 "${script}" reports/stryker-incremental-main.json; fi
+
+      - id: stryker
+        run: npx stryker run --incremental --incrementalFile reports/stryker-incremental-main.json
+        working-directory: ./frontend
+
+      # For the index page of the site, which marks the Stryker link with a check
+      # or a cross (ucsb-cs156/workflows#77).  The file goes into the report's
+      # folder, so it is published together with the report, and it replaces the
+      # result of the previous run.  Jekyll reads the lines between the dashes; the
+      # line below them is what the published file contains.  Nothing is written
+      # when Stryker did not run, or when the run was cancelled (a newer push, or
+      # the time limit): the cell then says "N/A", as it does while a run is going.
+      # The same step is in 33-frontend-pr-mutation-testing.yml and, twice, in
+      # 02-gh-pages-rebuild.yml.  Change them together.
+      - name: Record whether Stryker passed, for the index page
+        if: ${{ !cancelled() && (steps.stryker.outcome == 'success' || steps.stryker.outcome == 'failure') }}
+        env:
+          OUTCOME: ${{ steps.stryker.outcome }}
+        run: |
+          folder=frontend/reports/mutation
+          mkdir -p "${folder}"
+          commit="${COMMIT:-$(git rev-parse HEAD)}"
+          if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+          if [ -f "${folder}/mutation.html" ]; then written=true; else written=false; fi
+          # The mutation score, e.g. 99.5 (python/report_score.py,
+          # ucsb-cs156/workflows#96); none when the script or the number is missing.
+          score=""
+          if [ "${written}" = true ] && [ -f .ucsb-cs156-workflows/python/report_score.py ]; then
+            score=$(python3 .ucsb-cs156-workflows/python/report_score.py stryker "${folder}") || score=""
+          fi
+          {
+            echo "---"
+            echo "report_result: ${result}"
+            echo "report_written: ${written}"
+            if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+            echo "---"
+            echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          } > "${folder}/report-result.json"
+          cat "${folder}/report-result.json"
 
       - name: Upload stryker incremental file to Artifacts
         if: always() # always upload artifacts, even if tests fail

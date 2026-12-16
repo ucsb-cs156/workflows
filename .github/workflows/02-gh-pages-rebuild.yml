@@ -1,11 +1,79 @@
-name: "02-gh-pages-rebuild" 
+name: "02-gh-pages-rebuild"
+
+# Part 1 of the full rebuild of a project's gh-pages site: build every report
+# for main and for each open PR, and upload each one as an artifact of this
+# workflow run.  This workflow does not write to gh-pages.  Part 2
+# (04-gh-pages-rebuild-part-2.yml), called next by the same wrapper, publishes
+# the artifacts of this run in one commit.  See ucsb-cs156/workflows#61.
+#
+# Chromatic is NOT run unless the caller asks for it with CHROMATIC:
+#
+#   none  (default) no Chromatic; part 2 keeps the pages already on the site
+#   main  run Chromatic for main only
+#   all   run Chromatic for main and for each open PR
+#
+# The Chromatic pages on the site are links to builds that Chromatic keeps.
+# Workflow 53 refreshes them when the frontend changes on main, and 55 when it
+# runs on a pull request.  Running Chromatic here can cost snapshots, so it is for
+# the rare case where those pages are missing and cannot wait for that.  See
+# ucsb-cs156/workflows#66.
+#
+# The Storybooks that the site hosts itself (workflows 52 and 54,
+# ucsb-cs156/workflows#119) come from the accessibility jobs, which build the
+# Storybook anyway.  Only for branches that have the wrapper of 52 (main) or 54 (a
+# PR): the change that adds it also makes the stories work in a subfolder of a
+# site, and without that no story would render.
+#
+# Example wrapper, .github/workflows/02-gh-pages-rebuild.yml in a project repo:
+#
+#   name: "02-gh-pages-rebuild: Rebuild gh-pages site"
+#   on:
+#     workflow_dispatch:
+#       inputs:
+#         reset:
+#           type: boolean
+#           description: full reset of site?
+#         chromatic:
+#           type: choice
+#           description: "run Chromatic too? Normally not needed, and it can cost snapshots. all = main and each open PR"
+#           default: none
+#           options:
+#             - none
+#             - main
+#             - all
+#   permissions:
+#     contents: write
+#     pages: write
+#     id-token: write
+#     pull-requests: read
+#   jobs:
+#     call-workflow-02:
+#       uses: ucsb-cs156/workflows/.github/workflows/02-gh-pages-rebuild.yml@main
+#       with:
+#         JAVA_DISTRIBUTION: ${{ vars.JAVA_DISTRIBUTION || 'temurin' }}
+#         TIMEOUT_PITEST: 30
+#         TIMEOUT_STRYKER: 80
+#         CHROMATIC: ${{ inputs.chromatic }}
+#       secrets:
+#         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+#         CHROMATIC_PROJECT_TOKEN: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
+#     call-workflow-04:
+#       needs: call-workflow-02
+#       # Publish what part 1 built even if one of its jobs failed or timed out.
+#       if: ${{ !cancelled() }}
+#       uses: ucsb-cs156/workflows/.github/workflows/04-gh-pages-rebuild-part-2.yml@main
+#       with:
+#         RESET_GH_PAGES: ${{ inputs.reset }}
+#       secrets:
+#         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
 on:
   workflow_call:
     secrets:
       GH_TOKEN:
         required: true
-      CHROMATIC_PROJECT_TOKEN:
-        required: true
+      CHROMATIC_PROJECT_TOKEN: # only used when CHROMATIC is main or all
+        required: false
       TEST_PROPERTIES:
         required: false
     inputs:
@@ -37,11 +105,35 @@ on:
         required: false
         type: boolean
         default: true
-      RESET_GH_PAGES:
+      CHROMATIC:
+        description: "Run Chromatic too: none (default), main, or all (main and each open PR). It can cost snapshots."
+        required: false
+        type: string
+        default: none
+      EXTERNALS:
+        description: Only used when Chromatic runs. Globs, one per line, relative to the repository root; as in workflows 53 and 55.
+        required: false
+        type: string
+        default: 'frontend/public/**'
+      STORYBOOK_MIN_COVERAGE:
+        description: "The min_coverage of workflow 37: a Storybook coverage report below this percentage is marked as failed (0 to 100; default 0). Pass the same number as to workflow 37."
+        required: false
+        type: number
+        default: 0
+      ACCESSIBILITY_MIN_PASSING:
+        description: "The min_passing of workflow 38: an accessibility report with a smaller percentage of stories without a violation is marked as failed (0 to 100; default 0). Pass the same number as to workflow 38."
+        required: false
+        type: number
+        default: 0
+      TIMEOUT_ACCESSIBILITY:
+        required: false
+        type: number
+        default: 30
+      RESET_GH_PAGES: # no longer used here: the reset happens in part 2. Kept so that existing callers keep working.
         required: false
         type: boolean
         default: false
-        
+
 env:
   GH_TOKEN: ${{ github.token }}
   # See: https://github.com/actions/setup-java#supported-distributions
@@ -54,85 +146,26 @@ permissions:
   pull-requests: read
 
 jobs:
-  pre_initialize:
-    runs-on: ubuntu-latest
-    steps:
-    - name: Checkout local code to establish repo
-      uses: actions/checkout@v7
-      with:
-        fetch-depth: 1
-
-    - name: Create site directory and copy docs-index files
-      env:
-        GH_TOKEN: ${{ secrets.GH_TOKEN }}
-      run: | 
-          echo "Running workflow from https://github.com/ucsb-cs156/workflows/02-gh-pages-pr-table.yml"
-          echo "Running in repo: ${{github.repository}}"
-
-          # Determine location of docs-index directory
-          if [ -d frontend/docs-index ]; then
-            DOCS_INDEX_DIR=frontend/docs-index
-            echo "Found docs-index directory at frontend/docs-index"
-          elif [ -d docs-index ]; then
-            DOCS_INDEX_DIR=docs-index 
-            echo "Found docs-index directory at docs-index"
-          else
-            echo "Error: docs-index directory not found." >&2
-            exit 1
-          fi
-          CONFIG_YML=${DOCS_INDEX_DIR}/_config.yml
-          OWNER_PLUS_REPOSITORY=${{github.repository}}
-          OWNER=${{ github.repository_owner }}
-          REPOSITORY=${OWNER_PLUS_REPOSITORY/$OWNER\//}
-          # For each open PR, also record whether it touches the backend or the
-          # frontend, so that the index page can show "unchanged" where a report was
-          # never produced (ucsb-cs156/workflows#54).  The rules mirror the paths:
-          # filters of the workflows that produce the reports; frontendSrc is for the
-          # reports that need a change under frontend/src (stryker, storybook coverage),
-          # which e.g. a dependency update does not have.  gh returns at most
-          # 100 files per PR; at that limit we assume that everything is touched.
-          # Keep this filter identical in workflows 01, 02 and 04.
-          # shellcheck disable=SC2016  # $paths below is a jq variable, not a shell one
-          PULL_REQUESTS=$(gh pr list -s open --json url,author,number,title,headRefName,files --jq '
-            [ .[] | (.files | map(.path)) as $paths | {
-                url, author, number, title, headRefName,
-                backend:  (($paths | length) >= 100 or any($paths[]; startswith("src/") or . == "pom.xml" or . == "lombok.config")),
-                frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/"))),
-                frontendSrc: (($paths | length) >= 100 or any($paths[]; startswith("frontend/src/")))
-              } ]')
-          {
-            echo "repo: ${OWNER_PLUS_REPOSITORY}"
-            echo "owner: ${OWNER}"
-            echo "repo_name: ${REPOSITORY}"
-            echo "pull_requests: ${PULL_REQUESTS}"
-          } >> "${CONFIG_YML}"
-          mkdir -p site
-          cp -r ${DOCS_INDEX_DIR}/* site
-
-    - name: Deploy 🚀
-      if: always() # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      env:
-        RESET: ${{ inputs.RESET_GH_PAGES }}
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          folder: site # The folder the action should deploy.
-          branch: gh-pages
-          clean: ${{ inputs.RESET_GH_PAGES}}  # The ONLY place that we clean things up
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
   initialize:
-    name: Build Basic Site
+    name: Get Pull Requests
     runs-on: ubuntu-latest
-    needs: [ pre_initialize ]
     outputs:
       pull_requests: ${{ steps.get-prs.outputs.pull_requests }}
 
     steps:
+    - name: Check the CHROMATIC input
+      env:
+        CHROMATIC: ${{ inputs.CHROMATIC }}
+      run: |
+        case "${CHROMATIC}" in
+          none|main|all) echo "CHROMATIC: ${CHROMATIC}" ;;
+          *) echo "::error title=Unknown value for CHROMATIC::CHROMATIC must be none, main or all, but it is '${CHROMATIC}'."
+             exit 1 ;;
+        esac
+    - name: Say where the reset happens now
+      if: ${{ inputs.RESET_GH_PAGES }}
+      run: |
+        echo "::warning title=Part 1 ignores RESET_GH_PAGES::RESET_GH_PAGES was passed to 02-gh-pages-rebuild.yml (part 1), which no longer writes to gh-pages. The reset happens only if the wrapper passes RESET_GH_PAGES to 04-gh-pages-rebuild-part-2.yml, which resets and publishes in one commit. See ucsb-cs156/workflows#61."
     - name: Checkout local code to establish repo
       uses: actions/checkout@v7
     - name: Get Pull Requests from Github api
@@ -171,7 +204,7 @@ jobs:
          cache-dependency-path: 'pom.xml' 
   
     - name: Build javadoc
-      run: mvn -ntp -B -DskipTests javadoc:javadoc
+      run: mvn -ntp -B -DskipTests org.apache.maven.plugins:maven-javadoc-plugin:javadoc
 
     - name: Upload to artifacts
       uses: actions/upload-artifact@v7
@@ -185,7 +218,7 @@ jobs:
     name: b - Chromatic (main)
     runs-on: ubuntu-latest
     needs: [initialize]
-    if: ${{inputs.FRONTEND}}
+    if: ${{ inputs.FRONTEND && (inputs.CHROMATIC == 'main' || inputs.CHROMATIC == 'all') }}
     env:
       destination: frontend/chromatic_static   
 
@@ -213,13 +246,35 @@ jobs:
           # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
-          forceRebuild: true
-    - name: Echo output
+          # The same TurboSnap settings as workflows 53 and 55, and no forceRebuild:
+          # for a commit whose build has already passed, Chromatic builds nothing
+          # and gives back that build's URLs, which costs no snapshots.
+          onlyChanged: true
+          externals: ${{ inputs.EXTERNALS }}
+          storybookBaseDir: frontend
+          zip: true
+
+    # Chromatic makes no new build when it has already built this commit, or
+    # when TurboSnap finds no story affected, and then reports no URLs.  A
+    # redirect to "undefined" would replace a working page on the site, so in
+    # that case nothing is uploaded and part 2 leaves the page as it is.
+    - name: Check whether Chromatic made a build
+      id: built
+      env:
+        STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
+        BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
       run: |
-          echo "Chromatic URL: ${{ steps.run_chromatic.outputs.url }}"
-          echo "Chromatic build ID: ${{ steps.run_chromatic.outputs.storybookUrl }}"
+        echo "Chromatic build URL: ${BUILD_URL}"
+        echo "Storybook URL: ${STORYBOOK_URL}"
+        if [ -z "${STORYBOOK_URL}" ] || [ "${STORYBOOK_URL}" = "undefined" ]; then
+          echo "::notice::Chromatic made no new build for this commit, so no redirect page is uploaded and the one already on the site is left as it is."
+          echo "built=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "built=true" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Build redirect file
+      if: ${{ steps.built.outputs.built == 'true' }}
       working-directory: frontend
       run: | # Create a redirect file to redirect to the storybook online
           mkdir -p chromatic_static
@@ -227,6 +282,7 @@ jobs:
           echo "<meta http-equiv=refresh content=0;url=${{steps.run_chromatic.outputs.url}}>" > chromatic_static/build.html
 
     - name: Upload to artifacts
+      if: ${{ steps.built.outputs.built == 'true' }}
       uses: actions/upload-artifact@v7
       with:
           name: b-chromatic
@@ -253,10 +309,68 @@ jobs:
          cache-dependency-path: 'pom.xml' 
   
     - name: Build with Maven
+      id: maven
       continue-on-error: true
       env:
         TEST_PROPERTIES: ${{ secrets.TEST_PROPERTIES }}
-      run: mvn -ntp -B test jacoco:report verify
+      run: mvn -ntp -B test org.jacoco:jacoco-maven-plugin:report verify
+
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
+    # For the index page of the site, which marks the jacoco link with a check or a
+    # cross (ucsb-cs156/workflows#86; docs-index/index.md says how the page reads
+    # the file).  The file goes into the report's folder, so it is published
+    # together with the report and replaces the result of the previous run.
+    # It is written whenever the job was not cancelled, also when the Maven build did not
+    # run because an earlier step failed: the folder that is published then holds
+    # the result alone, which takes an older report, and its older check, off the
+    # site.  "written" is true when the report is there and is what its name says.
+    # The "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together.
+    - name: Record whether the Maven build passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.maven.outcome }}
+        FOLDER: target/site/jacoco
+        REPORT: index.html
+        MARKER: jacoco
+        SCORE: jacoco # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
 
     - name: Upload to artifacts
       uses: actions/upload-artifact@v7
@@ -311,10 +425,68 @@ jobs:
         fi
 
     - name: Build with Maven
+      id: pitest
       continue-on-error: true
       env:
         TEST_PROPERTIES: ${{ secrets.TEST_PROPERTIES }}
-      run: mvn -ntp -B test pitest:mutationCoverage -DmutationThreshold=100 
+      run: mvn -ntp -B test org.pitest:pitest-maven:mutationCoverage -DmutationThreshold=100 
+
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
+    # For the index page of the site, which marks the Pitest link with a check or a
+    # cross (ucsb-cs156/workflows#84; docs-index/index.md says how the page reads
+    # the file).  The file goes into the report's folder, so it is published
+    # together with the report and replaces the result of the previous run.
+    # It is written whenever the job was not cancelled, also when Pitest did not
+    # run because an earlier step failed: the folder that is published then holds
+    # the result alone, which takes an older report, and its older check, off the
+    # site.  "written" is true when the report is there and is what its name says.
+    # The "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together.
+    - name: Record whether Pitest passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.pitest.outcome }}
+        FOLDER: target/pit-reports
+        REPORT: index.html
+        MARKER: Pit Test Coverage Report
+        SCORE: pitest # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
 
     - name: Upload Pitest History to Artifacts
       if: always() # always upload artifacts, even if tests fail
@@ -356,9 +528,66 @@ jobs:
         cache-dependency-path: frontend/package-lock.json
     - run: npm ci
       working-directory: ./frontend
-    - run: npm run coverage
+    - id: frontend-tests
+      run: npm run coverage
       continue-on-error: true
       working-directory: ./frontend
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
+    # For the index page of the site, which marks the coverage link with a check or a
+    # cross (ucsb-cs156/workflows#85; docs-index/index.md says how the page reads
+    # the file).  The file goes into the report's folder, so it is published
+    # together with the report and replaces the result of the previous run.
+    # It is written whenever the job was not cancelled, also when the frontend tests did not
+    # run because an earlier step failed: the folder that is published then holds
+    # the result alone, which takes an older report, and its older check, off the
+    # site.  "written" is true when the report is there and is what its name says.
+    # The "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together.
+    - name: Record whether the frontend tests passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.frontend-tests.outcome }}
+        FOLDER: frontend/coverage
+        REPORT: index.html
+        MARKER: Code coverage report for
+        SCORE: coverage # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
     - name: Upload jest coverage report to Artifacts
       if: always() # always upload artifacts, even if tests fail
       uses: actions/upload-artifact@v7
@@ -406,12 +635,77 @@ jobs:
         check_artifacts: true
         if_no_artifact_found: warn
 
+    # The scripts for the steps below: one that lets Stryker test again the
+    # survivors that no test covers (ucsb-cs156/workflows#110), and one that
+    # reads the report's score (ucsb-cs156/workflows#96).  If this fails,
+    # Stryker reuses its old results as it did before, and the page shows no
+    # score; nothing else changes.
+    - name: Get the scripts for Stryker's results
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
+    # Stryker reuses the old "Survived" of a mutant that no test covers (code
+    # that runs once, when a module is loaded) until that line of code
+    # changes, even after a new test kills it.  Removing those results from
+    # the file makes Stryker test them again (ucsb-cs156/workflows#110).  The
+    # same step is in f-build-stryker-for-each-pr below and in
+    # 34-frontend-main-mutation-testing.yml.  Change them together.
+    - name: Let Stryker test again the survivors that no test covers
+      continue-on-error: true
+      working-directory: ./frontend
+      run: |
+        script=../.ucsb-cs156-workflows/python/stryker_retest_static_survivors.py
+        if [ -f "${script}" ]; then python3 "${script}" history/stryker-incremental-main.json; fi
+
     - name: Stryker (main, incremental)
+      id: stryker
       working-directory: ./frontend
       continue-on-error: true
       run: |
         npx stryker run --incremental --incrementalFile history/stryker-incremental-main.json
-     
+
+    # For the index page of the site, which marks the Stryker link with a check
+    # or a cross (ucsb-cs156/workflows#77).  The file goes into the report's
+    # folder, so it is published together with the report, and it replaces the
+    # result of the previous run.  Jekyll reads the lines between the dashes; the
+    # line below them is what the published file contains.  Nothing is written
+    # when Stryker did not run, or when the run was cancelled (a newer push, or
+    # the time limit): the cell then says "N/A", as it does while a run is going.
+    # The same step is in 33-frontend-pr-mutation-testing.yml, in
+    # 34-frontend-main-mutation-testing.yml and once more in this file.
+    # Change them together.
+    - name: Record whether Stryker passed, for the index page
+      if: ${{ !cancelled() && (steps.stryker.outcome == 'success' || steps.stryker.outcome == 'failure') }}
+      env:
+        OUTCOME: ${{ steps.stryker.outcome }}
+      run: |
+        folder=frontend/reports/mutation
+        mkdir -p "${folder}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${folder}/mutation.html" ]; then written=true; else written=false; fi
+        # The mutation score, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        if [ "${written}" = true ] && [ -f .ucsb-cs156-workflows/python/report_score.py ]; then
+          score=$(python3 .ucsb-cs156-workflows/python/report_score.py stryker "${folder}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${folder}/report-result.json"
+        cat "${folder}/report-result.json"
+
     - name: Upload stryker incremental file to Artifacts
       uses: actions/upload-artifact@v7
       with:
@@ -425,7 +719,10 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: f-stryker
-        path: frontend/reports/mutation/mutation.html
+        # Both files are in the same folder, so both are at the top of the artifact.
+        path: |
+          frontend/reports/mutation/mutation.html
+          frontend/reports/mutation/report-result.json
         overwrite: true
 
 
@@ -452,15 +749,157 @@ jobs:
       uses: actions/setup-python@v6
       with:
         python-version: "3.x"
+    # Below STORYBOOK_MIN_COVERAGE, the step fails and the report is marked as
+    # failed, as in workflow 37; the job goes on, so that the report is
+    # published.
     - name: Storybook coverage report (see workflow 37)
+      id: report
+      continue-on-error: true
+      env:
+        MIN_COVERAGE: ${{ inputs.STORYBOOK_MIN_COVERAGE }}
       run: |
         python3 .ucsb-cs156-workflows/python/storybook_coverage.py \
-          --html-out ${{ env.destination }}/index.html --label main
+          --html-out ${{ env.destination }}/index.html --label main \
+          --min-coverage "${MIN_COVERAGE:-0}"
+    # For the index page of the site: a check or a cross after the Storybook
+    # Coverage link, with the coverage as a whole percent
+    # (ucsb-cs156/workflows#114).  The same step is in
+    # g-build-storybook-coverage-for-each-pr below, and in
+    # 37-frontend-storybook-coverage.yml.  The "run:" part is the same in
+    # every workflow that writes this file; what differs is in "env:".  Change
+    # them together (128-test-report-result-step.yml checks it).
+    - name: Record whether the Storybook coverage check passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.report.outcome }}
+        FOLDER: frontend/storybook-coverage
+        REPORT: index.html
+        MARKER: Storybook coverage report
+        SCORE: storybook # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
     - name: Upload storybook coverage report to Artifacts
       if: always() # always upload artifacts, even if tests fail
       uses: actions/upload-artifact@v7
       with:
         name: g-storybook-coverage
+        path: ${{ env.destination }}
+        overwrite: true
+
+  build-accessibility-main:
+    name: h - Accessibility, and i - Storybook (main)
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.TIMEOUT_ACCESSIBILITY }}
+    needs: [initialize]
+    if: ${{inputs.FRONTEND}}
+    env:
+      destination: frontend/accessibility
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 1
+    - name: Checkout ucsb-cs156/workflows scripts
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: |
+          accessibility
+          python
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version-file: 'frontend/package.json'
+        cache: 'npm'
+        cache-dependency-path: frontend/package-lock.json
+    - run: npm ci
+      working-directory: ./frontend
+    - name: Build the Storybook
+      working-directory: ./frontend
+      run: npx storybook build --disable-telemetry --output-dir "${RUNNER_TEMP}/storybook"
+    # What workflow 52 publishes; see the comment at the top of this file.
+    - name: Upload the Storybook to Artifacts
+      if: ${{ hashFiles('.github/workflows/52-storybook-main-branch.yml') != '' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: i-storybook
+        path: ${{ runner.temp }}/storybook
+        overwrite: true
+    # Below ACCESSIBILITY_MIN_PASSING, the step fails and the report is marked as
+    # failed, as in workflow 38; the job goes on, so that the report is
+    # published.
+    - name: Check each story against WCAG 2.1, Levels A and AA (see workflow 38)
+      id: scan
+      continue-on-error: true
+      env:
+        MIN_PASSING: ${{ inputs.ACCESSIBILITY_MIN_PASSING }}
+      run: .ucsb-cs156-workflows/accessibility/scan.sh "${RUNNER_TEMP}/storybook" "${destination}"
+    # For the index page of the site, as in 38-frontend-accessibility.yml.  The
+    # "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together
+    # (128-test-report-result-step.yml checks it).
+    - name: Record whether the accessibility check passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.scan.outcome }}
+        FOLDER: frontend/accessibility
+        REPORT: index.html
+        MARKER: Accessibility Report Summary
+        SCORE: accessibility # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
+    - name: Upload accessibility report to Artifacts
+      if: always() # always upload artifacts, even if the scan fails
+      uses: actions/upload-artifact@v7
+      with:
+        name: h-accessibility
         path: ${{ env.destination }}
         overwrite: true
 
@@ -474,6 +913,7 @@ jobs:
     env:
       destination: target/reports/apidocs   
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -494,7 +934,7 @@ jobs:
          cache-dependency-path: 'pom.xml' 
 
     - name: Build javadoc
-      run: mvn -ntp -B -DskipTests javadoc:javadoc
+      run: mvn -ntp -B -DskipTests org.apache.maven.plugins:maven-javadoc-plugin:javadoc
  
     - name: Upload javadoc to Artifacts
       if: always() # always upload artifacts, even if tests fail
@@ -509,12 +949,13 @@ jobs:
     name: b - Chromatic (${{ matrix.value.number }}, ${{ matrix.value.headRefName }})
     runs-on: ubuntu-latest
     needs: [initialize]
-    if: ${{inputs.FRONTEND && needs.initialize.outputs.pull_requests != '[]' && needs.initialize.outputs.pull_requests != '' }} 
+    if: ${{ inputs.FRONTEND && inputs.CHROMATIC == 'all' && needs.initialize.outputs.pull_requests != '[]' && needs.initialize.outputs.pull_requests != '' }}
 
     env:
       destination: frontend/prs/${{ matrix.value.number }}/chromatic  
 
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -546,6 +987,13 @@ jobs:
       working-directory: ./frontend
       run: npm ci
 
+    # For a manual run, the Chromatic action reports the commit and the branch
+    # that the workflow was started from, not what is checked out.  Left alone,
+    # this PR's Storybook would be recorded as a build of main.
+    - name: Find the commit that is checked out
+      id: head
+      run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
     - name: Run Chromatic
       id: run_chromatic
       uses: chromaui/action@latest
@@ -553,18 +1001,42 @@ jobs:
           # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
-    - name: Echo output
+          branchName: ${{ matrix.value.headRefName }}
+          chromaticSha: ${{ steps.head.outputs.sha }}
+          # The same TurboSnap settings as workflows 53 and 55, and no forceRebuild.
+          onlyChanged: true
+          externals: ${{ inputs.EXTERNALS }}
+          storybookBaseDir: frontend
+          zip: true
+
+    # Chromatic makes no new build when it has already built this commit, or
+    # when TurboSnap finds no story affected, and then reports no URLs.  A
+    # redirect to "undefined" would replace a working page on the site, so in
+    # that case nothing is uploaded and part 2 leaves the page as it is.
+    - name: Check whether Chromatic made a build
+      id: built
+      env:
+        STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
+        BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
       run: |
-          echo "Chromatic URL: ${{ steps.run_chromatic.outputs.url }}"
-          echo "Chromatic build ID: ${{ steps.run_chromatic.outputs.storybookUrl }}"
+        echo "Chromatic build URL: ${BUILD_URL}"
+        echo "Storybook URL: ${STORYBOOK_URL}"
+        if [ -z "${STORYBOOK_URL}" ] || [ "${STORYBOOK_URL}" = "undefined" ]; then
+          echo "::notice::Chromatic made no new build for this commit, so no redirect page is uploaded and the one already on the site is left as it is."
+          echo "built=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "built=true" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Build redirect files
+      if: ${{ steps.built.outputs.built == 'true' }}
       run: | # Create redirect files to redirect to the storybook online
           mkdir -p ${{ env.destination }}
           echo "<meta http-equiv=refresh content=0;url=${{steps.run_chromatic.outputs.storybookUrl}}>" > ${{ env.destination }}/index.html
           echo "<meta http-equiv=refresh content=0;url=${{steps.run_chromatic.outputs.url}}>" > ${{ env.destination }}/build.html
 
     - name: Upload Chromatic to artifacts
+      if: ${{ steps.built.outputs.built == 'true' }}
       uses: actions/upload-artifact@v7
       with:
           name: prs-${{ matrix.value.number }}-b-chromatic
@@ -580,6 +1052,7 @@ jobs:
     needs: [initialize]
 
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -600,11 +1073,69 @@ jobs:
          cache-dependency-path: 'pom.xml' 
 
     - name: Build with Maven
+      id: maven
       continue-on-error: true
       env:
         TEST_PROPERTIES: ${{ secrets.TEST_PROPERTIES }}
-      run: mvn -ntp -B test jacoco:report verify
- 
+      run: mvn -ntp -B test org.jacoco:jacoco-maven-plugin:report verify
+
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
+    # For the index page of the site, which marks the jacoco link with a check or a
+    # cross (ucsb-cs156/workflows#86; docs-index/index.md says how the page reads
+    # the file).  The file goes into the report's folder, so it is published
+    # together with the report and replaces the result of the previous run.
+    # It is written whenever the job was not cancelled, also when the Maven build did not
+    # run because an earlier step failed: the folder that is published then holds
+    # the result alone, which takes an older report, and its older check, off the
+    # site.  "written" is true when the report is there and is what its name says.
+    # The "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together.
+    - name: Record whether the Maven build passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.maven.outcome }}
+        FOLDER: target/site/jacoco
+        REPORT: index.html
+        MARKER: jacoco
+        SCORE: jacoco # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
+
     - name: Upload to artifacts
       uses: actions/upload-artifact@v7
       with:
@@ -626,6 +1157,7 @@ jobs:
       history_destination: target/pit-history
 
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -672,11 +1204,69 @@ jobs:
         ls -lRt target
 
     - name: Build with Maven
+      id: pitest
       continue-on-error: true
       env:
         TEST_PROPERTIES: ${{ secrets.TEST_PROPERTIES }}
-      run: mvn -ntp -B test pitest:mutationCoverage -DmutationThreshold=100 
-  
+      run: mvn -ntp -B test org.pitest:pitest-maven:mutationCoverage -DmutationThreshold=100 
+
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
+    # For the index page of the site, which marks the Pitest link with a check or a
+    # cross (ucsb-cs156/workflows#84; docs-index/index.md says how the page reads
+    # the file).  The file goes into the report's folder, so it is published
+    # together with the report and replaces the result of the previous run.
+    # It is written whenever the job was not cancelled, also when Pitest did not
+    # run because an earlier step failed: the folder that is published then holds
+    # the result alone, which takes an older report, and its older check, off the
+    # site.  "written" is true when the report is there and is what its name says.
+    # The "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together.
+    - name: Record whether Pitest passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.pitest.outcome }}
+        FOLDER: target/pit-reports
+        REPORT: index.html
+        MARKER: Pit Test Coverage Report
+        SCORE: pitest # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
+
     - name: Debugging output after mvn -ntp pitest ...
       run: |
         ls -lRt target
@@ -710,6 +1300,7 @@ jobs:
       destination: frontend/coverage
 
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -734,10 +1325,68 @@ jobs:
     - run: npm ci
       working-directory: ./frontend
 
-    - run: npm run coverage
+    - id: frontend-tests
+      run: npm run coverage
       continue-on-error: true
       working-directory: ./frontend
-      
+
+    # The script that reads the report's score, for the step below
+    # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
+    # else changes.
+    - name: Get the script that reads the report's score
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
+    # For the index page of the site, which marks the coverage link with a check or a
+    # cross (ucsb-cs156/workflows#85; docs-index/index.md says how the page reads
+    # the file).  The file goes into the report's folder, so it is published
+    # together with the report and replaces the result of the previous run.
+    # It is written whenever the job was not cancelled, also when the frontend tests did not
+    # run because an earlier step failed: the folder that is published then holds
+    # the result alone, which takes an older report, and its older check, off the
+    # site.  "written" is true when the report is there and is what its name says.
+    # The "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together.
+    - name: Record whether the frontend tests passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.frontend-tests.outcome }}
+        FOLDER: frontend/coverage
+        REPORT: index.html
+        MARKER: Code coverage report for
+        SCORE: coverage # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
+
     - name: Upload to artifacts
       uses: actions/upload-artifact@v7
       with:
@@ -760,6 +1409,7 @@ jobs:
       history_destination: frontend/history
 
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -798,11 +1448,72 @@ jobs:
         path: ${{ env.history_destination }}
         check_artifacts: true
         if_no_artifact_found: warn
+    # The scripts for the steps below: one that lets Stryker test again the
+    # survivors that no test covers (ucsb-cs156/workflows#110), and one that
+    # reads the report's score (ucsb-cs156/workflows#96).  If this fails,
+    # Stryker reuses its old results as it did before, and the page shows no
+    # score; nothing else changes.
+    - name: Get the scripts for Stryker's results
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: python
+
+    # The same step as in build-stryker-main above; see the comment there
+    # (ucsb-cs156/workflows#110).
+    - name: Let Stryker test again the survivors that no test covers
+      continue-on-error: true
+      working-directory: ./frontend
+      run: |
+        script=../.ucsb-cs156-workflows/python/stryker_retest_static_survivors.py
+        if [ -f "${script}" ]; then python3 "${script}" history/stryker-incremental-${{ matrix.value.number }}.json; fi
+
     - name: Stryker (main, incremental)
+      id: stryker
       working-directory: ./frontend
       continue-on-error: true
       run: |
         npx stryker run --incremental --incrementalFile history/stryker-incremental-${{ matrix.value.number }}.json
+
+    # For the index page of the site, which marks the Stryker link with a check
+    # or a cross (ucsb-cs156/workflows#77).  The file goes into the report's
+    # folder, so it is published together with the report, and it replaces the
+    # result of the previous run.  Jekyll reads the lines between the dashes; the
+    # line below them is what the published file contains.  Nothing is written
+    # when Stryker did not run, or when the run was cancelled (a newer push, or
+    # the time limit): the cell then says "N/A", as it does while a run is going.
+    # The same step is in 33-frontend-pr-mutation-testing.yml, in
+    # 34-frontend-main-mutation-testing.yml and once more in this file.
+    # Change them together.
+    - name: Record whether Stryker passed, for the index page
+      if: ${{ !cancelled() && (steps.stryker.outcome == 'success' || steps.stryker.outcome == 'failure') }}
+      env:
+        OUTCOME: ${{ steps.stryker.outcome }}
+      run: |
+        folder=frontend/reports/mutation
+        mkdir -p "${folder}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${folder}/mutation.html" ]; then written=true; else written=false; fi
+        # The mutation score, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        if [ "${written}" = true ] && [ -f .ucsb-cs156-workflows/python/report_score.py ]; then
+          score=$(python3 .ucsb-cs156-workflows/python/report_score.py stryker "${folder}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${folder}/report-result.json"
+        cat "${folder}/report-result.json"
     - name: Upload stryker incremental file to Artifacts
       uses: actions/upload-artifact@v7
       with:
@@ -814,7 +1525,10 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: prs-${{ matrix.value.number }}-f-stryker
-        path: ${{ env.destination }}/mutation.html
+        # Both files are in the same folder, so both are at the top of the artifact.
+        path: |
+          ${{ env.destination }}/mutation.html
+          ${{ env.destination }}/report-result.json
         overwrite: true
 
   g-build-storybook-coverage-for-each-pr:
@@ -829,6 +1543,7 @@ jobs:
       destination: frontend/storybook-coverage
 
     strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
       matrix:
         value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
 
@@ -850,14 +1565,161 @@ jobs:
       uses: actions/setup-python@v6
       with:
         python-version: "3.x"
+    # As in build-storybook-coverage-main above.
     - name: Storybook coverage report (see workflow 37)
+      id: report
+      continue-on-error: true
+      env:
+        MIN_COVERAGE: ${{ inputs.STORYBOOK_MIN_COVERAGE }}
       run: |
         python3 .ucsb-cs156-workflows/python/storybook_coverage.py \
-          --html-out ${{ env.destination }}/index.html --label "PR ${{ matrix.value.number }}"
+          --html-out ${{ env.destination }}/index.html --label "PR ${{ matrix.value.number }}" \
+          --min-coverage "${MIN_COVERAGE:-0}"
+    # For the index page of the site: a check or a cross after the Storybook
+    # Coverage link, with the coverage as a whole percent
+    # (ucsb-cs156/workflows#114).  The "run:" part is the same in
+    # every workflow that writes this file; what differs is in "env:".  Change
+    # them together (128-test-report-result-step.yml checks it).
+    - name: Record whether the Storybook coverage check passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.report.outcome }}
+        FOLDER: frontend/storybook-coverage
+        REPORT: index.html
+        MARKER: Storybook coverage report
+        SCORE: storybook # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
     - name: Upload storybook coverage report to Artifacts
       if: always() # always upload artifacts, even if tests fail
       uses: actions/upload-artifact@v7
       with:
         name: prs-${{ matrix.value.number }}-g-storybook-coverage
+        path: ${{ env.destination }}
+        overwrite: true
+
+  h-build-accessibility-for-each-pr:
+    name: h - Accessibility, and i - Storybook (${{ matrix.value.number }}, ${{ matrix.value.headRefName }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.TIMEOUT_ACCESSIBILITY }}
+    if: ${{ inputs.FRONTEND && needs.initialize.outputs.pull_requests != '[]' && needs.initialize.outputs.pull_requests != '' }}
+
+    needs: [initialize]
+
+    env:
+      destination: frontend/accessibility
+
+    strategy:
+      fail-fast: false # one PR that does not build must not cancel the builds of the others
+      matrix:
+        value: ${{ fromJSON(needs.initialize.outputs.pull_requests)}}
+
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ matrix.value.headRefName }}
+        fetch-depth: 1
+        token: ${{ github.token }}
+    - name: Checkout ucsb-cs156/workflows scripts
+      uses: actions/checkout@v7
+      with:
+        repository: ucsb-cs156/workflows
+        ref: main
+        path: .ucsb-cs156-workflows
+        sparse-checkout: |
+          accessibility
+          python
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version-file: 'frontend/package.json'
+        cache: 'npm'
+        cache-dependency-path: frontend/package-lock.json
+    - run: npm ci
+      working-directory: ./frontend
+    - name: Build the Storybook
+      working-directory: ./frontend
+      run: npx storybook build --disable-telemetry --output-dir "${RUNNER_TEMP}/storybook"
+    # What workflow 54 publishes; see the comment at the top of this file.
+    - name: Upload the Storybook to Artifacts
+      if: ${{ hashFiles('.github/workflows/54-storybook-pr.yml') != '' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: prs-${{ matrix.value.number }}-i-storybook
+        path: ${{ runner.temp }}/storybook
+        overwrite: true
+    # As in build-accessibility-main above.
+    - name: Check each story against WCAG 2.1, Levels A and AA (see workflow 38)
+      id: scan
+      continue-on-error: true
+      env:
+        MIN_PASSING: ${{ inputs.ACCESSIBILITY_MIN_PASSING }}
+      run: .ucsb-cs156-workflows/accessibility/scan.sh "${RUNNER_TEMP}/storybook" "${destination}"
+    # For the index page of the site, as in 38-frontend-accessibility.yml.  The
+    # "run:" part is the same in every workflow that writes this file; what
+    # differs is in "env:".  Change them together
+    # (128-test-report-result-step.yml checks it).
+    - name: Record whether the accessibility check passed, for the index page
+      if: ${{ !cancelled() }}
+      env:
+        OUTCOME: ${{ steps.scan.outcome }}
+        FOLDER: frontend/accessibility
+        REPORT: index.html
+        MARKER: Accessibility Report Summary
+        SCORE: accessibility # what report_score.py reads
+      run: |
+        mkdir -p "${FOLDER}"
+        commit="${COMMIT:-$(git rev-parse HEAD)}"
+        if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+        if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+          written=true
+        else
+          written=false
+        fi
+        # The report's main number, e.g. 99.5 (python/report_score.py,
+        # ucsb-cs156/workflows#96); none when the script or the number is missing.
+        score=""
+        scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+        if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+          score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+        fi
+        {
+          echo "---"
+          echo "report_result: ${result}"
+          echo "report_written: ${written}"
+          if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+          echo "---"
+          echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+        } > "${FOLDER}/report-result.json"
+        cat "${FOLDER}/report-result.json"
+    - name: Upload accessibility report to Artifacts
+      if: always() # always upload artifacts, even if the scan fails
+      uses: actions/upload-artifact@v7
+      with:
+        name: prs-${{ matrix.value.number }}-h-accessibility
         path: ${{ env.destination }}
         overwrite: true

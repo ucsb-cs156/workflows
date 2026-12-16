@@ -1,12 +1,41 @@
 name: "04-gh-pages-rebuild-part-2"
 
+# Part 2 of the full rebuild of a project's gh-pages site.
+#
+# Part 1 (02-gh-pages-rebuild.yml) builds every report for main and for each
+# open PR, and uploads each one as an artifact of the workflow run.  This
+# workflow is called next by the same wrapper, in the same run, and publishes
+# them.  What it guarantees (see ucsb-cs156/workflows#61):
+#
+#   * It publishes the artifacts of THIS run, never those of an earlier rebuild.
+#   * It publishes everything in ONE commit.  The site goes from its old state
+#     to its new one in a single step, and a failure before that step leaves
+#     the site as it was.
+#   * With RESET_GH_PAGES, that same commit also removes everything that this
+#     run did not build.  Nothing is removed before the reports exist.
+#   * A report that was not built in this run is not published.  It is listed
+#     in a warning and in the job summary.  If no report at all was built, the
+#     job fails and publishes nothing.
+#   * Chromatic pages are the exception.  They are links to builds that
+#     Chromatic keeps, and part 1 only makes new ones when asked to (and even
+#     then only when Chromatic makes a build).  Where this run has no new page,
+#     the one already on the branch is published again unchanged, so that a
+#     reset does not remove it.  See ucsb-cs156/workflows#66.
+#   * Part 1 builds the Storybooks that the site hosts itself only for branches
+#     that have workflow 52 (main) or 54 (a PR).  When it made none at all, the
+#     summary has no column for them.  See ucsb-cs156/workflows#119.
+#
+# The wrapper should call this workflow with `if: ${{ !cancelled() }}`, so that
+# a failure or a timeout in one build job of part 1 does not keep the reports
+# that were built from being published.
+
 on:
   workflow_call:
     secrets:
       GH_TOKEN:
         required: true
     inputs:
-      JAVA_DISTRIBUTION:
+      JAVA_DISTRIBUTION: # not used; kept so that existing callers keep working
         required: false
         type: string
         default: 'temurin'
@@ -18,558 +47,368 @@ on:
         required: false
         type: boolean
         default: true
+      RESET_GH_PAGES:
+        description: Also remove everything on the branch that this run did not build
+        required: false
+        type: boolean
+        default: false
+      GH_PAGES_BRANCH:
+        description: Branch to publish to. Only the test workflow (123) sets this.
+        required: false
+        type: string
+        default: gh-pages
+      DOCS_INDEX_REF:
+        description: Branch, tag or commit of ucsb-cs156/workflows to take the index page from. Only for trying out a change to the page before it is merged.
+        required: false
+        type: string
+        default: main
+      PRUNE_GRACE_DAYS:
+        description: The index page lists the pull requests closed in this many days. Pass the value that the repo passes to workflow 01, if it is not the default; this workflow removes no folders itself.
+        required: false
+        type: number
+        default: 7
 
-      
 env:
   GH_TOKEN: ${{ github.token }}
-  javadoc_dest: target/reports/apidocs
-  chromatic_dest: frontend/chromatic_static
-  jacoco_dest: target/site/jacoco
-  pitest_dest: target/pit-reports
-  coverage_dest: frontend/coverage/lcov-report
-  stryker_dest: frontend/reports/mutation
-  storybook_coverage_dest: frontend/storybook-coverage
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
   pull-requests: read
 
 jobs:
-  get-pull-requests:
-    name: Get Pull Requests
+  publish:
+    name: Publish everything this run built
     runs-on: ubuntu-latest
-    outputs:
-      pull_requests: ${{ steps.get-prs.outputs.pull_requests }}
     steps:
     - name: Checkout local code to establish repo
-      uses: actions/checkout@v7
-    - name: Get Pull Requests from Github api
-      id: get-prs
-      run: |
-         # For each open PR, also record whether it touches the backend or the
-         # frontend, so that the index page can show "unchanged" where a report was
-         # never produced (ucsb-cs156/workflows#54).  The rules mirror the paths:
-         # filters of the workflows that produce the reports; frontendSrc is for the
-         # reports that need a change under frontend/src (stryker, storybook coverage),
-         # which e.g. a dependency update does not have.  gh returns at most
-         # 100 files per PR; at that limit we assume that everything is touched.
-         # Keep this filter identical in workflows 01, 02 and 04.
-         # shellcheck disable=SC2016  # $paths below is a jq variable, not a shell one
-         gh pr list -s open --json url,author,number,title,headRefName,files --jq '
-           [ .[] | (.files | map(.path)) as $paths | {
-               url, author, number, title, headRefName,
-               backend:  (($paths | length) >= 100 or any($paths[]; startswith("src/") or . == "pom.xml" or . == "lombok.config")),
-               frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/"))),
-               frontendSrc: (($paths | length) >= 100 or any($paths[]; startswith("frontend/src/")))
-             } ]' > prs.json
-         cat prs.json
-         pull_requests=$(cat prs.json)
-         echo "pull_requests=${pull_requests}"
-         echo "pull_requests=${pull_requests}" >> "$GITHUB_OUTPUT"
-
-  rebuild-basic-site:
-    name: Rebuild Basic Site (index.md and _config.yml)
-    needs: [get-pull-requests]
-    runs-on: ubuntu-latest
-
-    steps:
-    - name: Checkout local code to establish repo
-      uses: actions/checkout@v7
-    - name: Append name of site to _config.yml
-      run: | 
-          CONFIG_YML=frontend/docs-index/_config.yml
-          OWNER_PLUS_REPOSITORY=${{github.repository}}
-          OWNER=${{ github.repository_owner }}
-          REPOSITORY=${OWNER_PLUS_REPOSITORY/$OWNER\//}
-          {
-            echo "repo: ${OWNER_PLUS_REPOSITORY}"
-            echo "owner: ${OWNER}"
-            echo "repo_name: ${REPOSITORY}"
-          } >> "${CONFIG_YML}"
-          cat "${CONFIG_YML}"
-
-    - name: Store PRs as JSON in _config.yml
-      run: |
-         pull_requests=${{toJSON(needs.get-pull-requests.outputs.pull_requests)}}
-         CONFIG_YML=frontend/docs-index/_config.yml
-         echo "pull_requests: ${pull_requests}, CONFIG_YML: ${CONFIG_YML}"
-         echo "pull_requests: ${pull_requests}" >> ${CONFIG_YML}
-         cat ${CONFIG_YML}
-
-    - name: Compose web site
-      run: |
-        mkdir -p site
-        cp -r frontend/docs-index/* site
-        
-    - name: Deploy 🚀    
-      if: always() # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          folder: site # The folder the action should deploy.
-          branch: gh-pages
-          clean: false # ONLY do this in workflow 01
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-  deploy-main-docs:
-    name: Deploy Documentation for main branch
-    needs: [ rebuild-basic-site ]
-    runs-on: ubuntu-latest
-    steps:
-    - name: setup - Checkout local code to establish repo
       uses: actions/checkout@v7
       with:
         fetch-depth: 1
-    - name: setup - Setup Node.js
-      uses: actions/setup-node@v7
-      if: ${{ inputs.FRONTEND }}
-      with:
-        node-version-file: 'frontend/package.json'
-        cache: 'npm'
-        cache-dependency-path: frontend/package-lock.json
-    - name: setup - Get Pull Requests from Github api
-      id: get-prs
-      run: |
-         gh pr list -s open --json url,author,number,title,headRefName 
-         gh pr list -s open --json url,author,number,title,headRefName > prs.json
-         cat prs.json
-         pull_requests=$(cat prs.json)
-         echo "pull_requests=${pull_requests}"
-         echo "pull_requests=${pull_requests}" >> "$GITHUB_OUTPUT"
 
-    - name: a-javadoc Make directory in case it doesn't exist
-      if: ${{ inputs.BACKEND }}
-      run: mkdir -p ${{ env.javadoc_dest  }}
-    - name: a-javadoc Download artifact
-      if: ${{ inputs.BACKEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: a-javadoc
-        path: ${{ env.javadoc_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-    - name: a-javadoc Debugging output
-      if: ${{ inputs.BACKEND }}
-      run: | 
-        ls -lRt
-    - name: a-javadoc Deploy Javadoc (Main) 🚀
-      if: ${{ inputs.BACKEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: ${{ env.javadoc_dest }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: javadoc # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    - name: b-chromatic Make directory in case it doesn't exist
-      if: ${{ inputs.FRONTEND }}
-      run: mkdir -p ${{ env.chromatic_dest }}
-    - name: b-chromatic Download artifact
-      if: ${{ inputs.FRONTEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: b-chromatic
-        path: ${{ env.chromatic_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-    - name: b-chromatic Deploy chromatic (Main) 🚀
-      if: ${{ inputs.FRONTEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder:  ${{ env.chromatic_dest}} # The folder where the files come from
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: chromatic # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    - name: c-jacoco Make directory in case it doesn't exist
-      if: ${{ inputs.BACKEND }}
-      run: mkdir -p ${{ env.jacoco_dest }}
-    - name: c-jacoco Download artifact
-      if: ${{ inputs.BACKEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: c-jacoco
-        path: ${{ env.jacoco_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-
-    - name: c-jacoco Deploy Jacoco (Main) 🚀
-      if: ${{ inputs.BACKEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: ${{ env.jacoco_dest }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: jacoco # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    - name: d-pitest Make directory in case it doesn't exist
-      if: ${{ inputs.BACKEND }}
-      run: mkdir -p ${{ env.pitest_dest }}
-    - name:  d-pitest Download artifact
-      if: ${{ inputs.BACKEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: d-pitest
-        path: ${{ env.pitest_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-    - name:  d-pitest Deploy Pitest (main) 🚀
-      if: ${{ inputs.BACKEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: ${{ env.pitest_dest }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: pitest # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    - name: e-coverage Make directory in case it doesn't exist
-      if: ${{ inputs.FRONTEND }}
-      run: mkdir -p ${{ env.coverage_dest }}
-    - name: e-coverage Download artifact
-      if: ${{ inputs.FRONTEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: e-coverage
-        path: ${{ env.coverage_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-
-    - name: e-coverage Deploy Coverage (main) 🚀
-      if: ${{ inputs.FRONTEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder:  ${{ env.coverage_dest }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: coverage # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    - name: f-stryker Make directory in case it doesn't exist
-      if: ${{ inputs.FRONTEND }}
-      run: mkdir -p ${{ env.stryker_dest }}
-    - name: f-stryker Download artifact
-      if: ${{ inputs.FRONTEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: f-stryker
-        path: ${{ env.stryker_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-
-    - name: f-stryker Deploy Stryker (main) 🚀
-      if: ${{ inputs.FRONTEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder:  ${{ env.stryker_dest }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: stryker # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    - name: g-storybook-coverage Make directory in case it doesn't exist
-      if: ${{ inputs.FRONTEND }}
-      run: mkdir -p ${{ env.storybook_coverage_dest }}
-    - name: g-storybook-coverage Download artifact
-      if: ${{ inputs.FRONTEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: g-storybook-coverage
-        path: ${{ env.storybook_coverage_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-
-    - name: g-storybook-coverage Deploy Storybook coverage (main) 🚀
-      if: ${{ inputs.FRONTEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder:  ${{ env.storybook_coverage_dest }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: storybook-coverage # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-  deploy-doc-for-each-pr:
-    name: PR ${{ matrix.value.number }} 
-    runs-on: ubuntu-latest
-    if: ${{ needs.get-pull-requests.outputs.pull_requests != '[]' && needs.get-pull-requests.outputs.pull_requests != '' }}
-
-    needs: [ get-pull-requests, deploy-main-docs ]
-
-    strategy:
-        max-parallel: 1
-        matrix:
-          value: ${{ fromJSON(needs.get-pull-requests.outputs.pull_requests)}}
-
-    steps:
-    - name: a-javadoc Checkout local code to establish repo
-      if: ${{ inputs.BACKEND }}
+    # The index page is the docs-index folder of ucsb-cs156/workflows: one copy
+    # for every project repo (ucsb-cs156/workflows#62).  A frontend/docs-index
+    # folder in the calling repo is no longer read.
+    # Workflow 01 has the same step.
+    - name: Get the index page and the scripts from ucsb-cs156/workflows
       uses: actions/checkout@v7
-
-    - name: a-javadoc Make directory in case it doesn't exist
-      if: ${{ inputs.BACKEND }}
-      run: mkdir -p ${{ env.javadoc_dest }}
-
-    - name: a-javadoc Download artifact
-      if: ${{ inputs.BACKEND }}
-      uses: dawidd6/action-download-artifact@v28
       with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: prs-${{ matrix.value.number }}-a-javadoc
-        path: ${{ env.javadoc_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
+        repository: ucsb-cs156/workflows
+        ref: ${{ inputs.DOCS_INDEX_REF }}
+        path: .ucsb-cs156-workflows
+        sparse-checkout: |
+          docs-index
+          python
 
-    - name: a-javadoc Deploy Javadoc (PR ${{ matrix.value.number }}) 🚀
-      if: ${{ inputs.BACKEND }} # always upload artifacts, even if tests fail
+    - name: Compose the index page (docs-index, with the open PRs in _config.yml)
+      env:
+        DOCS_INDEX_REF: ${{ inputs.DOCS_INDEX_REF }}
+        CLOSED_DAYS: ${{ inputs.PRUNE_GRACE_DAYS }}
+      run: |
+        DOCS_INDEX_DIR=.ucsb-cs156-workflows/docs-index
+        if [ ! -f "${DOCS_INDEX_DIR}/index.md" ]; then
+          echo "::error::The index page was not found in the docs-index folder of ucsb-cs156/workflows at '${DOCS_INDEX_REF}'."
+          exit 1
+        fi
+        OWNER_PLUS_REPOSITORY=${{ github.repository }}
+        OWNER=${{ github.repository_owner }}
+        REPOSITORY=${OWNER_PLUS_REPOSITORY/$OWNER\//}
+        # For each open PR, also record whether it touches the backend or the
+        # frontend, so that the index page can show a hyphen where a report was
+        # never produced (ucsb-cs156/workflows#54, #69).  The rules mirror the paths:
+        # filters of the workflows that produce the reports; frontendSrc is for the
+        # reports that need a change under frontend/src (stryker, storybook coverage),
+        # which e.g. a dependency update does not have.  gh returns at most
+        # 100 files per PR; at that limit we assume that everything is touched.
+        # headRefOid (the head commit) and isCrossRepository (from a fork) are for the
+        # table "Status of pull requests" (ucsb-cs156/workflows#94).
+        # Keep this filter identical in workflows 01 and 04.
+        # shellcheck disable=SC2016  # $paths below is a jq variable, not a shell one
+        PULL_REQUESTS=$(gh pr list -s open --json url,author,number,title,headRefName,headRefOid,isCrossRepository,files --jq '
+          [ .[] | (.files | map(.path)) as $paths | {
+              url, author, number, title, headRefName, headRefOid, isCrossRepository,
+              backend:  (($paths | length) >= 100 or any($paths[]; startswith("src/") or . == "pom.xml" or . == "lombok.config")),
+              frontend: (($paths | length) >= 100 or any($paths[]; startswith("frontend/"))),
+              frontendSrc: (($paths | length) >= 100 or any($paths[]; startswith("frontend/src/")))
+            } ]')
+        # The workflows that run on pushes to main, for the section "Status of main"
+        # (ucsb-cs156/workflows#93): read from main itself, whichever commit this run
+        # checked out (for a pull request, it is the pull request's).  If main cannot
+        # be read, the page lists none.  Keep this identical in workflows 01 and 04.
+        # The same fetch gives MAIN_SHA, the newest commit on main, for main.json below.
+        MAIN_WORKFLOWS='[]'
+        MAIN_SHA=''
+        MAIN_DIR="${RUNNER_TEMP}/main-workflows"
+        mkdir -p "${MAIN_DIR}"
+        if git fetch -q --depth 1 origin main; then
+          MAIN_SHA=$(git rev-parse FETCH_HEAD)
+          if git archive FETCH_HEAD .github/workflows | tar -x -C "${MAIN_DIR}"; then
+            MAIN_WORKFLOWS=$(python3 .ucsb-cs156-workflows/python/main_workflows.py "${MAIN_DIR}/.github/workflows") || MAIN_WORKFLOWS='[]'
+          else
+            echo "::warning::Could not read the workflows of main; the index page will list none."
+          fi
+        else
+          echo "::warning::Could not fetch main; the index page will list no workflows, and main.json is not updated."
+        fi
+        echo "Newest commit on main: ${MAIN_SHA:-unknown}"
+        echo "Workflows that run on pushes to main: $(echo "${MAIN_WORKFLOWS}" | jq -r 'map(.file) | join(" ")')"
+        # The pull requests closed in the last CLOSED_DAYS days, for the section
+        # "Recently Closed Pull Requests" (ucsb-cs156/workflows#95).  The page shows
+        # those whose reports are still on the site; workflow 01 removes the folder of
+        # a pull request CLOSED_DAYS days after it was closed.  If the list cannot be
+        # fetched, the page shows none.  Keep this identical in workflows 01 and 04.
+        CLOSED_SINCE=$(date -u -d "${CLOSED_DAYS} days ago" +%Y-%m-%d)
+        CLOSED_PULL_REQUESTS=$(gh pr list -s closed --search "closed:>=${CLOSED_SINCE}" --limit 200 \
+            --json url,author,number,title,state,closedAt --jq 'sort_by(.closedAt) | reverse') || {
+          echo "::warning::Could not list the pull requests closed since ${CLOSED_SINCE}; the index page will list none."
+          CLOSED_PULL_REQUESTS='[]'
+        }
+        echo "Closed since ${CLOSED_SINCE}: $(echo "${CLOSED_PULL_REQUESTS}" | jq -r 'map(.number) | join(" ")')"
+        mkdir -p site
+        cp -r "${DOCS_INDEX_DIR}"/* site
+        {
+          echo "repo: ${OWNER_PLUS_REPOSITORY}"
+          echo "owner: ${OWNER}"
+          echo "repo_name: ${REPOSITORY}"
+          echo "pull_requests: ${PULL_REQUESTS}"
+          echo "main_workflows: ${MAIN_WORKFLOWS}"
+          echo "closed_pull_requests: ${CLOSED_PULL_REQUESTS}"
+          echo "closed_pull_requests_days: ${CLOSED_DAYS}"
+        } >> site/_config.yml
+        # main.json, next to the index page: the newest commit on main, for the
+        # overview page of the organization (https://<org>.github.io/), which reads it
+        # from this site, on its own origin, so without CORS or the GitHub API's rate
+        # limit (ucsb-cs156/workflows#116).  Jekyll copies the file as it is.  When main
+        # could not be fetched above, the file is not written, and the one on the site
+        # stays.  Keep this identical in workflows 01 and 04.
+        if [ -n "${MAIN_SHA}" ]; then
+          jq -n --arg repo "${OWNER_PLUS_REPOSITORY}" --arg sha "${MAIN_SHA}" \
+            '{repo: $repo, sha: $sha, published: (now | todate)}' > site/main.json
+          echo "main.json: $(cat site/main.json)"
+        fi
+        echo "${PULL_REQUESTS}" | jq -r '.[].number' > "${RUNNER_TEMP}/open-pr-numbers.txt"
+        echo "Open PRs: $(tr '\n' ' ' < "${RUNNER_TEMP}/open-pr-numbers.txt")"
+
+    # actions/download-artifact puts each artifact in a folder named after it,
+    # EXCEPT when the run has exactly one artifact: then it unpacks that one
+    # straight into `path`, and we could not tell which report it is.  This
+    # marker makes sure that a run with one report still has two artifacts.
+    - name: Mark that part 2 has started
+      run: |
+        mkdir -p "${RUNNER_TEMP}/marker"
+        echo "Part 2 of the rebuild started at $(date -u +%FT%TZ)." > "${RUNNER_TEMP}/marker/started.txt"
+    - name: Upload the marker
+      uses: actions/upload-artifact@v7
+      with:
+        name: rebuild-part-2-started
+        path: ${{ runner.temp }}/marker
+        overwrite: true
+
+    # No name and no run-id: every artifact of THIS workflow run, which is the
+    # one that part 1 uploaded to.  No search for an earlier run is involved.
+    # GitHub can list the marker, uploaded a moment ago, before it can serve it
+    # ("Unable to download artifact(s): No artifacts found for ID"), so a failed
+    # download is tried again after a pause, twice (ucsb-cs156/workflows#108).
+    # Each try downloads everything again, over what an earlier try left.
+    - name: Download every artifact of this run
+      id: download
+      continue-on-error: true
+      uses: actions/download-artifact@v8
+      with:
+        path: rebuild-artifacts
+    - name: Wait before downloading again
+      if: ${{ steps.download.outcome == 'failure' }}
+      run: sleep 20
+    - name: Download every artifact of this run (second try)
+      id: download-again
+      if: ${{ steps.download.outcome == 'failure' }}
+      continue-on-error: true
+      uses: actions/download-artifact@v8
+      with:
+        path: rebuild-artifacts
+    - name: Wait longer before the last try
+      if: ${{ steps.download-again.outcome == 'failure' }}
+      run: sleep 60
+    - name: Download every artifact of this run (last try)
+      if: ${{ steps.download-again.outcome == 'failure' }}
+      uses: actions/download-artifact@v8
+      with:
+        path: rebuild-artifacts
+
+    - name: Put each report where the site serves it
+      env:
+        FRONTEND: ${{ inputs.FRONTEND }}
+        BACKEND: ${{ inputs.BACKEND }}
+        RESET: ${{ inputs.RESET_GH_PAGES }}
+        BRANCH: ${{ inputs.GH_PAGES_BRANCH }}
+      run: |
+        # Part 1 uploads <letter>-<report> for main and prs-<N>-<letter>-<report>
+        # for PR <N>.  The contents of each artifact go to <report>/ or to
+        # prs/<N>/<report>/, the same folders that the per-report workflows
+        # (12, 13, 32, 33, ...) publish to.  Other artifacts of the run, such as
+        # the pitest and stryker history files, are not published.
+        reports=()
+        for entry in a-javadoc:backend b-chromatic:frontend c-jacoco:backend d-pitest:backend \
+                     e-coverage:frontend f-stryker:frontend g-storybook-coverage:frontend \
+                     h-accessibility:frontend; do
+          report=${entry%%:*}
+          side=${entry##*:}
+          if { [ "${side}" = backend ] && [ "${BACKEND}" = true ]; } ||
+             { [ "${side}" = frontend ] && [ "${FRONTEND}" = true ]; }; then
+            reports+=("${report}")
+          fi
+        done
+        # The Storybooks that the site hosts itself: only when this run has any.
+        if compgen -G 'rebuild-artifacts/*i-storybook' > /dev/null; then
+          reports+=(i-storybook)
+        fi
+
+        published=0
+        failed_no_report=0
+        not_built=0
+        kept=0
+        no_page=0
+        no_storybook=0
+        missing=() # one entry per row of the table that lacks a report
+
+        # keep_chromatic <site folder prefix>: copy the Chromatic page that is
+        # already on the branch (two redirect files) into site/, so that it is
+        # published again unchanged.  Fails if there is none, or if it is one of
+        # the redirects to "undefined" that older versions of the rebuild made.
+        keep_chromatic() {
+          local folder="${1}chromatic" file
+          mkdir -p "site/${folder}"
+          for file in index.html build.html; do
+            if ! gh api -H "Accept: application/vnd.github.raw" \
+                   "repos/${GITHUB_REPOSITORY}/contents/${folder}/${file}?ref=${BRANCH}" \
+                   > "site/${folder}/${file}" 2>/dev/null ||
+               grep -q 'url=undefined' "site/${folder}/${file}"; then
+              rm -rf "site/${folder}"
+              return 1
+            fi
+          done
+        }
+
+        # row <label> <artifact name prefix> <site folder prefix>
+        row() {
+          local label=$1 artifact_prefix=$2 site_prefix=$3
+          local line="| ${label} |" report folder src list
+          local row_missing=()
+          for report in "${reports[@]}"; do
+            folder=${report#?-} # a-javadoc -> javadoc
+            src="rebuild-artifacts/${artifact_prefix}${report}"
+            if [ -d "${src}" ] && [ -n "$(ls -A "${src}")" ]; then
+              mkdir -p "site/${site_prefix}${folder}"
+              cp -r "${src}/." "site/${site_prefix}${folder}/"
+              published=$((published + 1))
+              if [ "$(ls -A "${src}")" = "report-result.json" ]; then
+                # The build failed before it wrote a report, and uploaded only
+                # the file that says so.  It is published, and the index page
+                # shows "N/A" with a cross for it (ucsb-cs156/workflows#77).
+                failed_no_report=$((failed_no_report + 1))
+                line+=" **failed, no report** |"
+              else
+                line+=" published |"
+              fi
+            elif [ "${report}" = b-chromatic ]; then
+              if keep_chromatic "${site_prefix}"; then
+                kept=$((kept + 1))
+                line+=" kept |"
+              else
+                no_page=$((no_page + 1))
+                line+=" no page |"
+              fi
+            elif [ "${report}" = i-storybook ]; then
+              no_storybook=$((no_storybook + 1))
+              line+=" none |"
+            else
+              row_missing+=("${folder}")
+              not_built=$((not_built + 1))
+              line+=" **not built** |"
+            fi
+          done
+          if [ "${#row_missing[@]}" -gt 0 ] && [ "${#row_missing[@]}" -eq "${built_reports}" ]; then
+            missing+=("${label}: all")
+          elif [ "${#row_missing[@]}" -gt 0 ]; then
+            list=$(printf '%s, ' "${row_missing[@]}")
+            missing+=("${label}: ${list%, }")
+          fi
+          echo "${line}" >> "${GITHUB_STEP_SUMMARY}"
+        }
+
+        header="| |"
+        rule="|---|"
+        built_reports=0 # the reports that part 1 always builds: all but chromatic and storybook
+        for report in "${reports[@]}"; do
+          header+=" ${report#?-} |"
+          rule+="---|"
+          case "${report}" in
+            b-chromatic|i-storybook) ;;
+            *) built_reports=$((built_reports + 1)) ;;
+          esac
+        done
+        {
+          echo "### What this rebuild publishes"
+          echo ""
+          echo "${header}"
+          echo "${rule}"
+        } >> "${GITHUB_STEP_SUMMARY}"
+
+        row "main" "" ""
+        while read -r number; do
+          [ -n "${number}" ] || continue
+          row "PR ${number}" "prs-${number}-" "prs/${number}/"
+        done < "${RUNNER_TEMP}/open-pr-numbers.txt"
+
+        if [ "${published}" -eq 0 ]; then
+          echo "" >> "${GITHUB_STEP_SUMMARY}"
+          echo "Nothing was published: this run has no report artifacts." >> "${GITHUB_STEP_SUMMARY}"
+          echo "::error title=Nothing to publish::This run has no report artifacts, so nothing was published and the branch was left as it is. Look at the build jobs of part 1 (02-gh-pages-rebuild.yml)."
+          exit 1
+        fi
+
+        if [ "${not_built}" -gt 0 ]; then
+          list=$(printf '%s; ' "${missing[@]}")
+          list=${list%; }
+          if [ "${RESET}" = true ]; then
+            consequence="The reset removes any older copy, so the site will not have them until their own workflows run again."
+          else
+            consequence="Any older copy on the site is left as it is."
+          fi
+          {
+            echo ""
+            echo "**not built** means that this run has no artifact for that report: its build job failed, timed out or produced no report, or the PR was opened after part 1 started. ${consequence}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          echo "::warning title=Reports not built in this run: ${not_built}::Not published, because this run has no artifact for them: ${list}. ${consequence}"
+        fi
+        if [ "${failed_no_report}" -gt 0 ]; then
+          {
+            echo ""
+            echo "**failed, no report** means that the build ran and failed before it wrote a report. What is published for it is the file that says so (\`report-result.json\`), and the index page shows \"N/A ❌\" in that cell."
+          } >> "${GITHUB_STEP_SUMMARY}"
+        fi
+        if [ "$((kept + no_page))" -gt 0 ]; then
+          {
+            echo ""
+            echo "In the chromatic column, **kept** means that this run made no new Chromatic page, so the one already on the site is published again unchanged. **no page** means that the site has none for that branch; workflow 53 publishes one for main on the next frontend push, and 55 for a PR when it runs."
+          } >> "${GITHUB_STEP_SUMMARY}"
+        fi
+        if [ "${no_storybook}" -gt 0 ]; then
+          {
+            echo ""
+            echo "In the storybook column, **none** means that this run has no Storybook for that branch: it did not build, or the branch does not have workflow 52 (main) or 54 (a PR) yet."
+          } >> "${GITHUB_STEP_SUMMARY}"
+        fi
+        echo "Reports to publish: ${published}. Not built: ${not_built}. Chromatic pages kept: ${kept}."
+
+    - name: Deploy 🚀
       uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
       with:
         action: JamesIves/github-pages-deploy-action@v4
         attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
         attempt_delay: 5000 # ms between attempts
         with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: ${{ env.javadoc_dest  }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: prs/${{ matrix.value.number }}/javadoc # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    - name: b-chromatic Make directory in case it doesn't exist
-      if: ${{ inputs.FRONTEND }}
-      run: mkdir -p ${{ env.chromatic_dest }}
-
-    - name:  b-chromatic Download artifact
-      if: ${{ inputs.FRONTEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: prs-${{ matrix.value.number }}-b-chromatic
-        path: ${{ env.chromatic_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-
-    - name: b-chromatic Deploy chromatic (PR ${{ matrix.value.number }}) 🚀
-      if: ${{ inputs.FRONTEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: ${{ env.chromatic_dest }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: prs/${{ matrix.value.number }}/chromatic # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    - name: c-jacoco Make directory in case it doesn't exist
-      if: ${{ inputs.BACKEND }}
-      run: mkdir -p ${{ env.jacoco_dest }}
-
-    - name:  c-jacoco Download artifact
-      if: ${{ inputs.BACKEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: prs-${{ matrix.value.number }}-c-jacoco
-        path: ${{ env.jacoco_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-
-    - name: c-jacoco Deploy Jacoco (PR ${{ matrix.value.number }}) 🚀
-      if: ${{ inputs.BACKEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: ${{ env.jacoco_dest }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: prs/${{ matrix.value.number }}/jacoco # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    - name: d-pitest Make directory in case it doesn't exist
-      if: ${{ inputs.BACKEND }}
-      run: mkdir -p ${{ env.pitest_dest }}
-
-    - name: d-pitest Download artifact
-      if: ${{ inputs.BACKEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: prs-${{ matrix.value.number }}-d-pitest
-        path: ${{ env.pitest_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-
-    - name: d-pitest Deploy Pitest (PR ${{ matrix.value.number }}) 🚀
-      if: ${{ inputs.BACKEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: ${{ env.pitest_dest }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: prs/${{ matrix.value.number }}/pitest # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    - name: e-coverage Make directory in case it doesn't exist
-      if: ${{ inputs.FRONTEND }}
-      run: mkdir -p ${{ env.coverage_dest }}
-
-    - name: e-coverage Download artifact
-      if: ${{ inputs.FRONTEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: prs-${{ matrix.value.number }}-e-coverage
-        path: ${{ env.coverage_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-
-    - name: e-coverage Deploy Coverage (PR ${{ matrix.value.number }}) 🚀
-      if: ${{ inputs.FRONTEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: ${{ env.coverage_dest }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: prs/${{ matrix.value.number }}/coverage # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    - name: f-stryker Make directory in case it doesn't exist
-      if: ${{ inputs.FRONTEND }}
-      run: mkdir -p ${{ env.stryker_dest }}
-
-    - name: f-stryker Download artifact
-      if: ${{ inputs.FRONTEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: prs-${{ matrix.value.number }}-f-stryker
-        path: ${{ env.stryker_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-
-    - name: f-stryker Deploy Stryker (PR ${{ matrix.value.number }}) 🚀
-      if: ${{ inputs.FRONTEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: ${{ env.stryker_dest }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: prs/${{ matrix.value.number }}/stryker # The folder that we serve our files from
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    - name: g-storybook-coverage Make directory in case it doesn't exist
-      if: ${{ inputs.FRONTEND }}
-      run: mkdir -p ${{ env.storybook_coverage_dest }}
-
-    - name: g-storybook-coverage Download artifact
-      if: ${{ inputs.FRONTEND }}
-      uses: dawidd6/action-download-artifact@v28
-      with:
-        workflow: 02-gh-pages-rebuild.yml
-        github_token: ${{secrets.GITHUB_TOKEN}}
-        name: prs-${{ matrix.value.number }}-g-storybook-coverage
-        path: ${{ env.storybook_coverage_dest }}
-        check_artifacts: true
-        if_no_artifact_found: error
-
-    - name: g-storybook-coverage Deploy Storybook coverage (PR ${{ matrix.value.number }}) 🚀
-      if: ${{ inputs.FRONTEND }} # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: ${{ env.storybook_coverage_dest }} # The folder where we put the files
-          clean: false # Automatically remove deleted files from the deploy branch
-          target-folder: prs/${{ matrix.value.number }}/storybook-coverage # The folder that we serve our files from
+          folder: site # The index page and every report built in this run
+          branch: ${{ inputs.GH_PAGES_BRANCH }}
+          clean: ${{ inputs.RESET_GH_PAGES }} # true: also remove whatever is on the branch but not in site/
           force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
           attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts

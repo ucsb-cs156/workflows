@@ -1,0 +1,17 @@
+# Settings for the index page of a project repository's GitHub Pages site.
+#
+# Workflows 01 and 04 copy this folder to the gh-pages branch of the repository
+# that calls them, and add these settings below the last line of this file:
+#
+#   repo, owner, repo_name   the repository, e.g. ucsb-cs156/proj-dining
+#   pull_requests            its open pull requests, and what each one touches
+title: Documentation
+# The time of the publish on the index page is in Pacific time.  GitHub Pages
+# builds in UTC; Jekyll sets TZ from this.
+timezone: America/Los_Angeles
+# Jekyll leaves out files whose name starts with an underscore.  A Storybook
+# (workflows 52 and 54) can have such files, since the names of its scripts come from
+# the names of modules, and without one of them its stories stay blank.
+include:
+  - "_*.js"
+  - "_*.css"

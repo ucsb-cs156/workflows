@@ -2,25 +2,69 @@
 # repo's GitHub Pages site at prs/<PR number>/chromatic/ (index.html goes to
 # the published Storybook, build.html to the Chromatic build).
 #
+# A person starts it by hand, when the pull request is ready for code review, and
+# again when it has changed after that (ucsb-cs156/workflows#119).  Chromatic bills
+# for each picture it takes, and one run per push is far more than is needed; the
+# Storybook to look at while working is published by workflow 54, at no cost.
+#
+# To start it: Actions, this workflow, "Run workflow", and choose the BRANCH OF THE
+# PULL REQUEST.  On main it stops with an error, before it costs anything.
+#
 # Example invocation (the whole of .github/workflows/55-chromatic-pr.yml in a
 # project repo).  The caller must grant `contents: write` so the redirect page
-# can be published to the gh-pages branch:
+# can be published to the gh-pages branch, and `pull-requests: write` for the label:
 #
-# name: "55-chromatic-pr: Update chromatic for a pr to main"
+# name: "55-chromatic-pr: Run Chromatic for a pull request (by hand)"
 # on:
 #   workflow_dispatch:
-#   pull_request:
-#     branches: [ main ]
-#     paths:
-#       - frontend/**
-#       - .github/workflows/55-chromatic-pr.yml
+#     inputs:
+#       full_build:
+#         description: "Full build: capture every story, not only those affected by recent changes"
+#         type: boolean
+#         default: false
+#       force_rebuild:
+#         description: "Force rebuild: build again even if Chromatic has already built this commit (can capture every story)"
+#         type: boolean
+#         default: false
 # permissions:
 #   contents: write
+#   pull-requests: write # look up the pull request of the branch, and label it
 # jobs:
 #   chromatic-pr:
 #     uses: ucsb-cs156/workflows/.github/workflows/55-chromatic-pr.yml@main
+#     with:
+#       FULL_BUILD: ${{ inputs.full_build || false }}
+#       FORCE_REBUILD: ${{ inputs.force_rebuild || false }}
+#       # Optional.  One glob per line, relative to the root of the repository.
+#       # This list replaces the default, which is frontend/public/**
+#       EXTERNALS: |
+#         frontend/public/**
 #     secrets:
 #       CHROMATIC_PROJECT_TOKEN: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
+#
+# Chromatic bills per snapshot, so by default this workflow uses TurboSnap: only
+# the stories that the change can affect are captured.  TurboSnap decides from
+# the import graph, so it cannot see a change in a file that no story imports.
+# List such files in EXTERNALS, and use FULL_BUILD when in doubt.
+#
+# FORCE_REBUILD makes Chromatic build a commit again that it has already built;
+# without it, Chromatic does nothing for a commit whose build has passed.
+# FULL_BUILD does that too, and also captures every story.
+#
+# A manual run (workflow_dispatch) is started on a branch, not on a pull
+# request: it looks up the open pull request of that branch, and publishes to
+# that pull request's folder.  Without an open pull request, it publishes nothing
+# to the site and adds no label.
+#
+# Once Chromatic has run, the pull request gets the label "Chromatic Has Run".
+# The label stays when more commits are pushed: it says that Chromatic has run at
+# least once, and not that it has run on the newest commit.  The checks of the
+# newest commit show that.
+#
+# Wrappers that still have a `pull_request` trigger and grant `pull-requests: read`
+# keep working as before, but add no label.  For their sake this workflow has no
+# `permissions:` of its own: GitHub refuses to start a workflow that asks for more
+# than its caller grants.
 
 name: "55-chromatic-pr: Update chromatic for a pr to main"
 
@@ -34,9 +78,23 @@ on:
         required: false
         type: number
         default: 30
+      FULL_BUILD:
+        description: Capture every story on this run, instead of only the stories affected by the change
+        required: false
+        type: boolean
+        default: false
+      FORCE_REBUILD:
+        description: Build again even if Chromatic has already built this commit (Chromatic's forceRebuild). TurboSnap stays on, but Chromatic turns it off for a rebuild of a commit it has built, so this can capture every story.
+        required: false
+        type: boolean
+        default: false
+      EXTERNALS:
+        description: Globs, one per line, relative to the repository root. A change to a matching file makes the build a full one.
+        required: false
+        type: string
+        default: 'frontend/public/**'
 
-permissions:
-  contents: write
+# No `permissions:` here: the jobs get what the caller grants (see above).
 
 jobs:
   get-pr-num:
@@ -48,9 +106,30 @@ jobs:
     steps:
       - name: Get PR number
         id: get-pr-num
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
         run: |
           echo "GITHUB_EVENT_PATH=${GITHUB_EVENT_PATH}"
           pr_number=$(jq --raw-output .pull_request.number "$GITHUB_EVENT_PATH")
+          if [ "${pr_number}" = "null" ] && [ "${BRANCH}" = "${DEFAULT_BRANCH}" ]; then
+            # "Run workflow" offers the default branch first, so this is easy to do by
+            # mistake, and the run would look as if the pull request had been tested.
+            echo "::error title=Choose the branch of your pull request::This run was started on ${BRANCH}, so Chromatic did not run. Under 'Run workflow', choose the branch of your pull request and start it again. (For Chromatic on ${BRANCH} itself, use workflow 53.)"
+            exit 1
+          fi
+          if [ "${pr_number}" = "null" ]; then
+            # A manual run has no pull request in its event: look up the open
+            # pull request of the branch it was started on (ucsb-cs156/workflows#98).
+            pr_number=$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${BRANCH}" --state open \
+                          --json number --jq '.[0].number // "null"' || echo null)
+            if [ "${pr_number}" = "null" ]; then
+              echo "::notice::No open pull request was found for branch ${BRANCH}, so this run publishes nothing to the site, and no pull request gets the label 'Chromatic Has Run'. (The lookup needs pull-requests: read or write in the calling workflow.)"
+            else
+              echo "Manual run on branch ${BRANCH}: pull request #${pr_number}"
+            fi
+          fi
           echo "pr_number=${pr_number}"
           echo "pr_number=${pr_number}" >> "$GITHUB_OUTPUT"
       - name: Figure out Branch name
@@ -99,40 +178,139 @@ jobs:
           # ⚠️ Make sure to configure a `CHROMATIC_PROJECT_TOKEN` repository secret
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
           workingDir: frontend
+          # TurboSnap (onlyChanged): capture only the stories that the change can
+          # affect, and copy the rest from the baseline.  See ucsb-cs156/workflows#59.
+          onlyChanged: ${{ !inputs.FULL_BUILD }}
+          # Files that no story imports but that change how stories render, such as
+          # Storybook's static directory.  Chromatic rejects this without onlyChanged.
+          externals: ${{ !inputs.FULL_BUILD && inputs.EXTERNALS || '' }}
+          storybookBaseDir: frontend
+          zip: true
+          # Without this, Chromatic does nothing for a commit whose build has
+          # already passed, and a person who ticked "full build" would get no build.
+          # FORCE_REBUILD asks for the rebuild alone, with TurboSnap as above
+          # (ucsb-cs156/workflows#98).
+          forceRebuild: ${{ inputs.FULL_BUILD || inputs.FORCE_REBUILD }}
+          # What Chromatic knows at the end of the run, as JSON, for the step "Decide
+          # what to publish".  Outside the repository, so that the working tree stays clean.
+          diagnosticsFile: ${{ runner.temp }}/chromatic-diagnostics.json
 
-      # With TurboSnap, Chromatic skips the build when no story is affected by the
-      # change, and then reports no URLs.  Publishing a redirect to "undefined"
-      # would break the page, so in that case the published page is left as it is.
-      - name: Check whether Chromatic made a build
+      # Chromatic's exit code tells whether it ran (https://www.chromatic.com/docs/cli/):
+      # 0 is a finished run, which includes one that made no build because no story is
+      # affected; 1 and 2 are builds with visual changes, or with stories that failed.
+      # Everything else, such as a missing token or an account without snapshots left,
+      # means that Chromatic did not test the stories, and the label would be wrong.
+      #
+      # A label that can't be added is not a reason to fail: the result of Chromatic is
+      # what this run is for.
+      - name: Add the label "Chromatic Has Run" to the pull request
+        if: ${{ !cancelled() && needs.get-pr-num.outputs.pr_number != 'null' && contains(fromJSON('["0", "1", "2"]'), steps.run_chromatic.outputs.code) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.get-pr-num.outputs.pr_number }}
+          LABEL: Chromatic Has Run
+        run: |
+          # The repo may not have the label yet.  An error here is that it does, or that
+          # the token may not write; the next command tells the two apart.
+          gh api --silent --method POST "repos/${GITHUB_REPOSITORY}/labels" \
+            -f name="${LABEL}" -f color=1D76DB \
+            -f description="Chromatic has run on this PR at least once (maybe not on its newest commit)" 2> /dev/null || true
+          if gh api --silent --method POST "repos/${GITHUB_REPOSITORY}/issues/${NUMBER}/labels" -f "labels[]=${LABEL}"; then
+            echo "Pull request ${NUMBER} has the label '${LABEL}'."
+          else
+            echo "::notice::The label '${LABEL}' could not be added to pull request ${NUMBER}. It needs pull-requests: write in the calling workflow."
+          fi
+
+      # When no story is affected by the change, Chromatic makes no build and
+      # reports no URLs.  Publishing a redirect to "undefined" would break the
+      # page, so in that case the published pages are left as they are.
+      #
+      # If the pull request has no pages yet, the index page would go on saying that
+      # Chromatic has not run on it.  For that case this step makes fallback pages, as
+      # in workflow 53 (ucsb-cs156/workflows#78, which also says where the app id comes
+      # from, and why not from frontend/chromatic.config.json).  They forward to
+      #
+      #   index.html   the latest Storybook that Chromatic has for main; no story of
+      #                this pull request differs from it
+      #   build.html   the build whose results Chromatic carried over to this commit
+      #
+      # This step and the next two also run when stories failed (exit code 2): Chromatic
+      # then has a build, and it is the one to look at.  The run still fails.
+      - name: Decide what to publish
         id: built
+        if: ${{ !cancelled() && contains(fromJSON('["0", "1", "2"]'), steps.run_chromatic.outputs.code) }}
         env:
           STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
           BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
+          CHROMATIC_DIAGNOSTICS: ${{ runner.temp }}/chromatic-diagnostics.json
+          NUMBER: ${{ needs.get-pr-num.outputs.pr_number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           echo "Chromatic build URL: ${BUILD_URL}"
           echo "Storybook URL: ${STORYBOOK_URL}"
-          if [ -z "${STORYBOOK_URL}" ] || [ "${STORYBOOK_URL}" = "undefined" ]; then
-            echo "::notice::Chromatic made no new build (TurboSnap skips it when no story is affected), so the published redirect page is left unchanged."
-            echo "built=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "built=true" >> "$GITHUB_OUTPUT"
+          if [ "${NUMBER}" = null ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "${STORYBOOK_URL}" ] && [ "${STORYBOOK_URL}" != "undefined" ]; then
+            {
+              echo "publish=true"
+              echo "storybook_url=${STORYBOOK_URL}"
+              echo "build_url=${BUILD_URL}"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
+          # Chromatic made no build.  Does the pull request have pages that lead somewhere?
+          pages=present
+          for file in index.html build.html; do
+            if ! page=$(gh api -H "Accept: application/vnd.github.raw" \
+                   "repos/${GITHUB_REPOSITORY}/contents/prs/${NUMBER}/chromatic/${file}?ref=gh-pages" 2>/dev/null) ||
+               ! echo "${page}" | grep -q -E 'url=https://([a-z0-9-]+\.)*chromatic\.com'; then
+              pages=missing
+            fi
+          done
+          if [ "${pages}" = present ]; then
+            echo "::notice::Chromatic made no build, because no story is affected by this change. The published pages are left as they are."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # The build whose results Chromatic carried over to this commit.
+          jq '{skip, ancestorBuild}' "${CHROMATIC_DIAGNOSTICS}" || true
+          build_url=$(jq -r '.ancestorBuild.webUrl // empty' "${CHROMATIC_DIAGNOSTICS}" 2>/dev/null || true)
+          if ! echo "${build_url}" | grep -q -E '^https://www\.chromatic\.com/build\?appId=[0-9a-f]+&number=[0-9]+$'; then
+            echo "::warning title=No Chromatic pages for this pull request::Chromatic made no build, and its diagnostics file names no earlier build to link to. The index page of the site will say that Chromatic has not run."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          app_id=${build_url#*appId=}
+          app_id=${app_id%%&*}
+          # Chromatic's rule for a branch name in such an address: other characters
+          # become dashes, runs of dashes become one, at most 37 characters.
+          branch=$(printf '%s' "${DEFAULT_BRANCH}" | tr -c 'A-Za-z0-9' '-' | tr -s '-' | cut -c1-37)
+          storybook_url="https://${branch}--${app_id}.chromatic.com/"
+          {
+            echo "publish=true"
+            echo "storybook_url=${storybook_url}"
+            echo "build_url=${build_url}"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice title=No story is affected::Chromatic made no build, because no story is affected by this change. The links of this pull request on the index page go to ${storybook_url} and ${build_url}."
+
       - name: Build redirect files
-        if: ${{ steps.built.outputs.built == 'true' }}
+        if: ${{ !cancelled() && steps.built.outputs.publish == 'true' }}
         working-directory: frontend
         env:
-          STORYBOOK_URL: ${{ steps.run_chromatic.outputs.storybookUrl }}
-          BUILD_URL: ${{ steps.run_chromatic.outputs.url }}
+          STORYBOOK_URL: ${{ steps.built.outputs.storybook_url }}
+          BUILD_URL: ${{ steps.built.outputs.build_url }}
         run: | # Create redirect files that send the browser to the storybook online
           mkdir -p chromatic_static
           echo "<meta http-equiv=refresh content=0;url=${STORYBOOK_URL}>" > chromatic_static/index.html
           echo "<meta http-equiv=refresh content=0;url=${BUILD_URL}>" > chromatic_static/build.html
 
-      # No `always()` here: when the steps above fail there is nothing to publish.
-      # Not published for a manual run (workflow_dispatch), which has no PR number.
       - name: Deploy 🚀
-        if: ${{ steps.built.outputs.built == 'true' && needs.get-pr-num.outputs.pr_number != 'null' }}
+        if: ${{ !cancelled() && steps.built.outputs.publish == 'true' }}
         uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
         with:
           action: JamesIves/github-pages-deploy-action@v4

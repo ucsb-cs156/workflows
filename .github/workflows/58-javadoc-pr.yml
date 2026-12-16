@@ -76,7 +76,7 @@ jobs:
     - name: Build javadoc
       run: |
          mkdir -p target/reports/apidocs
-         mvn -ntp -DskipTests javadoc:javadoc
+         mvn -ntp -DskipTests org.apache.maven.plugins:maven-javadoc-plugin:javadoc
  
     - name: Deploy 🚀    
       if: always() # always upload artifacts, even if tests fail
