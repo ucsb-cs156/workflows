@@ -78,6 +78,15 @@ Each workflow starts with a comment showing an example invocation.
   wrapper should call part 2 with `if: ${{ !cancelled() }}`, so that one failed or timed-out build
   does not keep the other reports from being published (example at the top of `02`).
   `123-test-gh-pages-rebuild.yml` tests part 2 against scratch branches of this repo.
+* `05-gh-pages-publish.yml`: publishes one report to a repo's GitHub Pages site. It is called by
+  the other workflows here as their last job, not by project repos. Publishes of a repo wait in one
+  queue, so they do not collide, and the job that builds and tests needs only read access, because
+  it no longer writes to `gh-pages` itself. It also writes a summary for students at the end of the
+  run: where the report is, what it shows, and how the workflows work together. So far `12` uses it;
+  the other workflows that publish are to follow (#50). The header of the file shows how to call it.
+  The work is done by `python/gh_pages_publish.py` (tests in `python/test_gh_pages_publish.py`), which
+  adds the report without downloading the site. `122-test-gh-pages-deploy-contention.yml` tests it,
+  and the deploy step that the other workflows still have, with many publishers at once.
 * `08-rerun-pr-checks.yml`: started by hand in this repository. Given the URL of a pull request
   in any course repository (`ucsb-cs156` or `ucsb-cs156-*`), it re-runs all jobs of that pull
   request's finished workflow runs, so that they pick up the current `@main` of the reusable

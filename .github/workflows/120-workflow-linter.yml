@@ -15,8 +15,12 @@ jobs:
         run: |
           echo "::add-matcher::.github/actionlint-matcher.json"
           # -ignore: actionlint (as of 1.7.12) does not yet know the `queue` key
-          # under `concurrency:` (GitHub's FIFO queue, used by the gh-pages
-          # deploy jobs). Remove this once actionlint learns it.
+          # under `concurrency:` (GitHub's FIFO queue), nor `$/` in front of a
+          # reusable workflow of the same repository, nor `job.workflow_sha` and
+          # `job.workflow_repository`; 05-gh-pages-publish.yml and its callers use
+          # them. Remove each of these once actionlint learns it.
           ${{ steps.get_actionlint.outputs.executable }} -color \
-            -ignore 'unexpected key "queue" for "concurrency" section'
+            -ignore 'unexpected key "queue" for "concurrency" section' \
+            -ignore 'reusable workflow call "\$/\.github/workflows/[^"]+" at "uses" is not following the format' \
+            -ignore 'property "workflow_(sha|repository)" is not defined in object type'
 
