@@ -37,6 +37,13 @@ on:
         type: number
         default: 120
 
+# Needed to publish to the gh-pages branch. A run that Dependabot started has a
+# read-only token unless it is raised here (ucsb-cs156/workflows#139). Do not ask
+# for more than contents: where a wrapper has its own permissions key and does not
+# grant the rest, GitHub would refuse to start this workflow.
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
