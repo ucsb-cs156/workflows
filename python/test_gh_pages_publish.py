@@ -394,6 +394,16 @@ class MainTests(SiteCase):
         self.assertEqual(git(self.remote, "log", "-1", "--format=%s", "gh-pages"), "Publish prs/7/jacoco")
         self.assertIn("Read the report", self.summary_file.read_text())
 
+    def test_the_folder_can_be_a_relative_path(self):
+        # as in workflow 05; git runs in another folder than the script
+        write(self.report, {"index.html": "new", "css/report.css": "style"})
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(self.root)
+        code, out = self.run_main("--target", "prs/7/jacoco", "--folder", "report")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.remote_files()["prs/7/jacoco/css/report.css"], "style")
+
     def test_nothing_to_publish_is_a_notice_and_not_a_failure(self):
         code, out = self.run_main("--target", "prs/7/jacoco")
         self.assertEqual(code, 0)

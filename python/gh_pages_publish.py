@@ -232,6 +232,7 @@ def publish(
 ) -> Result | None:
     """Publish the folder; None if there is nothing in it."""
     path = parse_target(target)
+    folder = os.path.abspath(folder)  # git runs in the folder of the site, not in this one
     files = scan(folder) if os.path.isdir(folder) else {}
     if not files:
         return None
