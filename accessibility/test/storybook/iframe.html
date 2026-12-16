@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- A stand-in for the iframe.html of a built Storybook: it shows the story named in
+     ?id=, and gives the body the class that Storybook gives it when a story is shown. -->
+<html lang="en">
+<head><meta charset="utf-8"><title>Storybook</title></head>
+<body>
+<div id="storybook-root"></div>
+<script>
+  const stories = {
+    'pages-home--clean': '<label>Name <input type="text"></label>',
+    // WCAG 2.1 A, critical
+    'pages-home--no-label': '<input type="text">',
+    // WCAG 2.1 AA, serious; two elements
+    'pages-home--contrast': '<p style="color:#aaa;background:#fff">Too pale</p><p style="color:#bbb;background:#fff">Paler</p>',
+    // WCAG 2.1 A, but only "minor" to axe: Pa11y's own axe runner would not report it
+    'pages-home--minor': '<div role="directory">One</div>',
+    // a heading level is skipped and one is empty: best practice, not WCAG
+    'pages-home--best-practice': '<h1>One</h1><h4>Four</h4><h2></h2>',
+    // text on a picture: axe cannot tell its contrast
+    'pages-home--undecided': '<p style="color:#777;background:linear-gradient(#fff,#000)">Maybe</p>',
+  };
+  const story = stories[new URLSearchParams(location.search).get('id')];
+  if (story) {
+    document.getElementById('storybook-root').innerHTML = story;
+    document.body.classList.add('sb-show-main');
+  } else {
+    document.body.classList.add('sb-show-errordisplay');
+  }
+</script>
+</body>
+</html>

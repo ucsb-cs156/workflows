@@ -26,7 +26,7 @@ jobs:
           cache-dependency-path: 'pom.xml' 
 
       - name: Check formatting with Maven
-        run: mvn -ntp git-code-format:validate-code-format
+        run: mvn -ntp com.cosium.code:git-code-format-maven-plugin:validate-code-format
 
       - name: "IF STEP ABOVE FAILS ^^^ you need: mvn -ntp git-code-format:format-code"
         if: failure() # Only run if the previous step failed

@@ -22,16 +22,20 @@ header as report_score.
     storybook the share of components that have a story, from the "Overall"
               line of index.html (python/storybook_coverage.py, workflow 37;
               ucsb-cs156/workflows#114).
+    accessibility  the share of stories in which no violation of WCAG 2.1 AA was
+              found, from summary.json (accessibility/scan.sh, workflow 38;
+              ucsb-cs156/workflows#120).
 
 The number is a percentage rounded to one decimal, as the reports round it,
 except that a run that fell short of 100% never shows as 100: 99.96% is
 printed as 99.9.  A whole number is printed without the decimal (100, not
-100.0).  Storybook coverage is rounded to a whole number instead (half up,
-and again never up to 100): 87.5% is printed as 88, and 99.6% as 99.
+100.0).  Storybook coverage and accessibility are rounded to a whole number
+instead (half up, and again never up to 100): 87.5% is printed as 88, and
+99.6% as 99.
 
 Usage:
 
-    python3 report_score.py <jacoco|pitest|coverage|stryker|storybook> <report folder>
+    python3 report_score.py <jacoco|pitest|coverage|stryker|storybook|accessibility> <report folder>
 
 Prints the number, or nothing when the report is not there, has nothing to
 count, or cannot be read; it exits 0 either way, so that a missing number
@@ -121,8 +125,13 @@ def storybook(folder: Path) -> str | None:
     return percent(covered, total, decimals=0)
 
 
+def accessibility(folder: Path) -> str | None:
+    summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+    return percent(int(summary["passes"]), int(summary["total"]), decimals=0)
+
+
 KINDS = {"jacoco": jacoco, "pitest": pitest, "coverage": coverage, "stryker": stryker,
-         "storybook": storybook}
+         "storybook": storybook, "accessibility": accessibility}
 
 
 def score(kind: str, folder: Path) -> str | None:

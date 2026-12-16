@@ -70,7 +70,7 @@ jobs:
 
     - name: Pitest
       id: pitest
-      run: mvn -ntp -B pitest:mutationCoverage -DmutationThreshold=100 -Dthreads="$(nproc)" -DjvmArgs="-XX:TieredStopAtLevel=1"
+      run: mvn -ntp -B org.pitest:pitest-maven:mutationCoverage -DmutationThreshold=100 -Dthreads="$(nproc)" -DjvmArgs="-XX:TieredStopAtLevel=1"
     # The script that reads the report's score, for the step below
     # (ucsb-cs156/workflows#96).  If this fails, the page shows no score; nothing
     # else changes.

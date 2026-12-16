@@ -73,10 +73,20 @@ Each workflow starts with a comment showing an example invocation.
   `RESET_GH_PAGES: true`, part 2's commit also removes everything that the run did not build.
   Chromatic is not run unless the caller passes `CHROMATIC: main` or `CHROMATIC: all` (main and
   each open pull request), because it can cost snapshots; part 2 keeps the Chromatic pages that
-  workflows 53 and 55 have already published. The
+  workflows 53 and 55 have already published. The Storybooks of `52` and `54` are part of the
+  rebuild for each branch that has the wrapper of those workflows. The
   wrapper should call part 2 with `if: ${{ !cancelled() }}`, so that one failed or timed-out build
   does not keep the other reports from being published (example at the top of `02`).
   `123-test-gh-pages-rebuild.yml` tests part 2 against scratch branches of this repo.
+* `05-gh-pages-publish.yml`: publishes one report to a repo's GitHub Pages site. It is called by
+  the other workflows here as their last job, not by project repos. Publishes of a repo wait in one
+  queue, so they do not collide, and the job that builds and tests needs only read access, because
+  it no longer writes to `gh-pages` itself. It also writes a summary for students at the end of the
+  run: where the report is, what it shows, and how the workflows work together. So far `12` uses it;
+  the other workflows that publish are to follow (#50). The header of the file shows how to call it.
+  The work is done by `python/gh_pages_publish.py` (tests in `python/test_gh_pages_publish.py`), which
+  adds the report without downloading the site. `122-test-gh-pages-deploy-contention.yml` tests it,
+  and the deploy step that the other workflows still have, with many publishers at once.
 * `08-rerun-pr-checks.yml`: started by hand in this repository. Given the URL of a pull request
   in any course repository (`ucsb-cs156` or `ucsb-cs156-*`), it re-runs all jobs of that pull
   request's finished workflow runs, so that they pick up the current `@main` of the reusable
@@ -121,6 +131,22 @@ Each workflow starts with a comment showing an example invocation.
   page its ✅ or ❌ and the coverage as a whole percent (#114). The work is done by
   `python/storybook_coverage.py` (tests in `python/test_storybook_coverage.py`, run by
   `121-python-unit-tests.yml`).
+* `38-frontend-accessibility.yml`: builds the Storybook in `frontend/` and checks every story
+  against the rules of [WCAG 2.1](https://www.w3.org/TR/WCAG21/), Levels A and AA, that can be
+  tested automatically; that is the level that
+  [UC policy](https://digitalaccessibility.ucop.edu/frequently-asked-questions/index.html) requires.
+  It uses only free and open source tools (axe-core, Pa11y CI and pa11y-ci-reporter-html), and
+  needs no server, login or token. The report of the violations goes to the repo's GitHub Pages
+  site (`accessibility/` for main, `prs/<N>/accessibility/` for PRs; the caller must grant
+  `contents: write`), and a table of the rules that were broken to the job summary. Report-only by
+  default; pass `min_passing` (a percentage, like `min_coverage` of `37`) to make it fail when
+  fewer stories than that are free of violations. A repo that sets `min_passing` should pass the
+  same number to `02` as `ACCESSIBILITY_MIN_PASSING`. The index page has an Accessibility column
+  once a site has such a report (#120). A clean report is not proof of conformance: automated
+  checks find only some kinds of problems, and only in pages and components that have a story. The
+  scan is in `accessibility/` (tests in `accessibility/test`, run by
+  `129-test-accessibility-scan.yml`); to run it on your own computer, with Chrome and a Storybook
+  that you built: `accessibility/scan.sh <folder of the built Storybook> <folder for the report>`.
 * `33-frontend-pr-mutation-testing.yml`: runs Stryker on the frontend source files that a pull
   request changed (JavaScript and TypeScript under `frontend/src/main`, plus the source files of
   changed tests) and publishes the report to `prs/<N>/stryker/` on the repo's GitHub Pages site,
@@ -130,8 +156,24 @@ Each workflow starts with a comment showing an example invocation.
 * `34-frontend-main-mutation-testing.yml`: runs Stryker on main with `--incremental`, starting from
   the results of the newest finished run on main (passed or failed), so that a push only re-tests
   what it changed; publishes the report to `stryker/`.
+* `40-check-production-build.yml`: builds the application the way Dokku does, with
+  `PRODUCTION=true`, so that the frontend goes into the jar. If it fails, so will a deployment.
+* `41-integration.yml`: runs the integration tests, including those that drive a browser with
+  Playwright. The variable `PLAYWRIGHT_RUNS_ON` of the calling repo or its organization can pin the
+  runner. `proj-ta-apply` runs its tests in shards, with a local copy of this workflow.
+* `46-tag-docker-image.yml`: builds the Docker image of the calling repo and publishes it to the
+  GitHub Container registry, tagged with the commit and with the branch or the pull request. The
+  wrapper for pushes to main, `48-tag-docker-image-main.yml`, passes `CACHE: registry`, and deploys
+  the image (the output `image`) in a second job.
+* `52-storybook-main-branch.yml` and `54-storybook-pr.yml`: build the Storybook in `frontend/` and
+  publish it to the repo's GitHub Pages site (`storybook/` for main, `prs/<N>/storybook/` for PRs;
+  the caller must grant `contents: write`). This costs nothing and needs no token, so it runs on
+  every push. Before a project adds the wrappers, its stories must work in a subfolder of a site:
+  the comment at the top of `52` says what to change in `frontend/.storybook/preview.jsx`. Once a
+  site has such a Storybook, the index page has a column for it (#119).
 * `53-chromatic-main-branch.yml` and `55-chromatic-pr.yml`: run [Chromatic](https://www.chromatic.com/)
-  on the Storybook in `frontend/` (for pushes to main, and for each pull request) and publish a
+  on the Storybook in `frontend/` (`53` for pushes to main; `55` for a pull request, started by hand
+  on its branch when it is ready for code review, see #119) and publish a
   redirect page to the repo's GitHub Pages site (`chromatic/` for main, `prs/<N>/chromatic/` for
   PRs). The caller passes the `CHROMATIC_PROJECT_TOKEN` secret and must grant `contents: write`.
   Chromatic bills per snapshot, so both use TurboSnap by default: only the stories that a change
@@ -140,16 +182,27 @@ Each workflow starts with a comment showing an example invocation.
   story imports but that change how stories render (default `frontend/public/**`).
   `FORCE_REBUILD: true` (from a "Force rebuild" checkbox) makes Chromatic build a commit again
   that it has already built, with TurboSnap left on; Chromatic turns TurboSnap off for such a
-  rebuild, so it can capture every story. A manual run of `55` publishes to the folder of the open
-  pull request of the branch it was started on; its wrapper grants `pull-requests: read` for that.
+  rebuild, so it can capture every story. A run of `55` publishes to the folder of the open
+  pull request of the branch it was started on, and gives that pull request the label "Chromatic
+  Has Run"; its wrapper grants `pull-requests: write` for that. Started on main, it stops with an
+  error before Chromatic runs. The label says that Chromatic has run at least once, not that it has
+  run on the newest commit. A wrapper that still has a `pull_request` trigger and grants only
+  `pull-requests: read` keeps working, without the label.
   When no story is affected, Chromatic makes no build, and the published pages are left as they
-  are. If the site then has no pages for main, or pages that lead nowhere, `53` publishes fallback
-  pages: one forwards to the latest Storybook that Chromatic has for the branch
+  are. If the site then has no pages for main or for the pull request, or pages that lead nowhere,
+  fallback pages are published: one forwards to the latest Storybook that Chromatic has for main
   (`https://<branch>--<app id>.chromatic.com`), the other to the build whose results Chromatic
   carried over. The app id comes from the diagnostics file that Chromatic writes in the run, not from
   `frontend/chromatic.config.json`, because a repo that was made from another one has that other
   repo's file.
   These replace the local copies of the two workflows that each project repo used to carry.
+* `96-copy-labels.yml`: copies the labels of `ucsb-cs156/labelmaker` to the calling repo.
+* `99-copy-issues.yml`: copies issues from a project's repo to the repo of a team: all open issues
+  with the label of the quarter (wrapper `99`), or one issue by number (wrapper `98`). Their open
+  sub-issues are copied too, and become sub-issues of the copied parent. The project
+  is worked out from the name of the team's repo, so the wrappers are the same in every project.
+  Issues that the team's repo already has are left out, so it can be run again. The work is done by
+  `python/copy_issues.py` (tests in `python/test_copy_issues.py`).
 * `110-release-autograder.yml`: builds the Gradescope `<assignment>-Autograder-<tag>.zip` of an
   autograder repository (jpa00, jpa01, jpa02, jpa03, team01, team02, ...) and attaches it to the
   GitHub release for the pushed tag.

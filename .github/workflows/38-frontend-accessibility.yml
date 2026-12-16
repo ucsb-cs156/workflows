@@ -1,0 +1,212 @@
+# Checks every story of the frontend's Storybook against WCAG 2.1, Levels A and AA,
+# and publishes a report of the violations (ucsb-cs156/workflows#120).
+#
+# Example wrapper, .github/workflows/38-frontend-accessibility.yml in a project repo:
+#
+#   name: "38-frontend-accessibility: WCAG 2.1 AA check of the Storybook"
+#   on:
+#     workflow_dispatch:
+#     pull_request:
+#       paths: [frontend/**, .github/workflows/38-frontend-accessibility.yml]
+#     push:
+#       branches: [main]
+#       paths: [frontend/**, .github/workflows/38-frontend-accessibility.yml]
+#   concurrency:
+#     group: ${{ github.workflow }}-${{ github.ref }}
+#     cancel-in-progress: true
+#   permissions:
+#     contents: write # publish the report to gh-pages
+#     pages: write
+#     id-token: write
+#   jobs:
+#     accessibility:
+#       uses: ucsb-cs156/workflows/.github/workflows/38-frontend-accessibility.yml@main
+#
+# By default the check only reports.  To make it fail when fewer than 80% of the
+# stories are free of violations, add
+#
+#       with:
+#         min_passing: 80
+
+name: "38-frontend-accessibility: WCAG 2.1 AA check of the Storybook"
+
+# UC policy asks for WCAG 2.1 AA:
+# https://digitalaccessibility.ucop.edu/frequently-asked-questions/index.html
+#
+# Why the Storybook, and not the running application: its stories show the pages
+# and the components in many states, with data, without a server, a database or a
+# login.  What has no story is not checked (workflow 37 reports which components and
+# pages have none).
+#
+# The tools are free and open source, and nothing is sent anywhere:
+#
+#   axe-core                  the rules                         MPL-2.0
+#   Pa11y and Pa11y CI        runs them on each story           LGPL-3.0
+#   pa11y-ci-reporter-html    makes the HTML report             MIT
+#
+# The report is published to the repo's GitHub Pages site, at accessibility/ for
+# pushes to main and prs/<PR number>/accessibility/ for pull requests; a table of the
+# rules that were broken is in the summary of the run.  On the index page, the
+# number after the link is the share of the stories without a violation, and the
+# check or cross says whether that is at least min_passing.  A project that sets
+# min_passing should pass the same number to workflow 02 as
+# ACCESSIBILITY_MIN_PASSING, so that a rebuild of the site marks the reports the
+# same way.
+#
+# A report without violations is not proof of conformance: automated checks find only
+# some kinds of problems.  The report says so too.
+#
+# The scan is accessibility/scan.sh in this repo, which also says how it decides
+# (tests: accessibility/test, run by 129-test-accessibility-scan.yml).
+
+on:
+  workflow_call:
+    inputs:
+      min_passing:
+        description: "Fail the job when the percentage of stories without a violation is below this. From 0 to 100: a value below 0 counts as 0, and one above 100 as 100. Default 0 (report only). The report is published either way."
+        required: false
+        type: number
+        default: 0
+      PUBLISH_TO_GH_PAGES:
+        description: "Publish the HTML report to the gh-pages branch (accessibility/ for main, prs/<N>/accessibility/ for PRs). Requires the caller to grant contents: write."
+        required: false
+        type: boolean
+        default: true
+      TIMEOUT:
+        description: "Minutes. A Storybook of 500 stories takes about 5; a story that does not render takes half a minute of its own."
+        required: false
+        type: number
+        default: 30
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  accessibility:
+    name: WCAG 2.1 AA check of the Storybook
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.TIMEOUT }}
+
+    steps:
+      - name: Checkout calling repo
+        uses: actions/checkout@v7
+
+      # The scan, and the script that reads the report's score, from main of this
+      # repo, which is also the ref that callers use for this workflow.  To test a
+      # change from a branch, point both the caller's `uses:` and this `ref:` at it.
+      - name: Checkout ucsb-cs156/workflows scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ucsb-cs156/workflows
+          ref: main
+          path: .ucsb-cs156-workflows
+          sparse-checkout: |
+            accessibility
+            python
+
+      - name: Get PR number and gh-pages prefix
+        # Same convention as workflow 32: reports for pushes to main go to
+        # the top level of the gh-pages site, reports for PRs go under prs/<N>/.
+        id: target
+        run: |
+          pr_number=$(jq --raw-output .pull_request.number "$GITHUB_EVENT_PATH")
+          if [ "${pr_number}" = "null" ] || [ -z "${pr_number}" ]; then
+            prefix=""
+          else
+            prefix="prs/${pr_number}/"
+          fi
+          echo "prefix=${prefix}"
+          echo "prefix=${prefix}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: 'frontend/package.json'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+        working-directory: ./frontend
+
+      - name: Build the Storybook
+        working-directory: ./frontend
+        run: npx storybook build --disable-telemetry --output-dir "${RUNNER_TEMP}/storybook"
+
+      - name: Check each story against WCAG 2.1, Levels A and AA
+        id: scan
+        # Fails when fewer stories pass than min_passing asks for, or when the scan
+        # itself does; in the first case, it has written the report.
+        env:
+          MIN_PASSING: ${{ inputs.min_passing }}
+        run: .ucsb-cs156-workflows/accessibility/scan.sh "${RUNNER_TEMP}/storybook" accessibility-report
+
+      # For the index page of the site, which marks the Accessibility link with a
+      # check or a cross, and shows the share of the stories without a violation
+      # (docs-index/index.md says how the page reads the file).  The file goes into
+      # the report's folder, so it is published together with the report and replaces
+      # the result of the previous run.  It is written also when the Storybook did
+      # not build: the page then says N/A with a cross.
+      # The "run:" part is the same in every workflow that writes this file;
+      # what differs is in "env:".  Change them together
+      # (128-test-report-result-step.yml checks it).
+      - name: Record whether the accessibility check passed, for the index page
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.scan.outcome }}
+          FOLDER: accessibility-report
+          REPORT: index.html
+          MARKER: Accessibility Report Summary
+          SCORE: accessibility # what report_score.py reads
+          COMMIT: ${{ github.event.pull_request.head.sha }} # empty when this is not a pull request
+        run: |
+          mkdir -p "${FOLDER}"
+          commit="${COMMIT:-$(git rev-parse HEAD)}"
+          if [ "${OUTCOME}" = success ]; then result=passed; else result=failed; fi
+          if [ -f "${FOLDER}/${REPORT}" ] && grep -q -F -- "${MARKER}" "${FOLDER}/${REPORT}"; then
+            written=true
+          else
+            written=false
+          fi
+          # The report's main number, e.g. 99.5 (python/report_score.py,
+          # ucsb-cs156/workflows#96); none when the script or the number is missing.
+          score=""
+          scripts="${SCRIPTS_DIR:-.ucsb-cs156-workflows/python}"
+          if [ "${written}" = true ] && [ -f "${scripts}/report_score.py" ]; then
+            score=$(python3 "${scripts}/report_score.py" "${SCORE}" "${FOLDER}") || score=""
+          fi
+          {
+            echo "---"
+            echo "report_result: ${result}"
+            echo "report_written: ${written}"
+            if [ -n "${score}" ]; then echo "report_score: ${score}"; fi
+            echo "---"
+            echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          } > "${FOLDER}/report-result.json"
+          cat "${FOLDER}/report-result.json"
+
+      - name: Upload HTML report to artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: accessibility
+          path: accessibility-report
+          overwrite: true
+
+      - name: Deploy HTML report to gh-pages 🚀
+        # Publish even when min_passing made the scan fail; the report is most
+        # useful precisely then.
+        if: ${{ always() && inputs.PUBLISH_TO_GH_PAGES }}
+        uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
+        with:
+          action: JamesIves/github-pages-deploy-action@v4
+          attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
+          attempt_delay: 5000 # ms between attempts
+          with: |
+            branch: gh-pages # The branch the action should deploy to.
+            folder: accessibility-report # The folder where the HTML report was written
+            clean: true # Automatically remove deleted files from the deploy branch
+            target-folder: ${{ steps.target.outputs.prefix }}accessibility # The folder that we serve the report from
+            force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
+            attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts

@@ -1,0 +1,17 @@
+{
+  "name": "accessibility",
+  "private": true,
+  "description": "Checks every story of a Storybook against WCAG 2.1 Level AA (ucsb-cs156/workflows#120)",
+  "license": "MIT",
+  "engines": {
+    "node": "^22.13.0 || ^24.11.0 || >=26"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.cjs"
+  },
+  "dependencies": {
+    "axe-core": "~4.13.0",
+    "pa11y-ci": "5.0.0",
+    "pa11y-ci-reporter-html": "9.0.0"
+  }
+}

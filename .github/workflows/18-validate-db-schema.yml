@@ -44,23 +44,34 @@ jobs:
          cache: 'maven'
          cache-dependency-path: 'pom.xml' 
   
-    - name: Build with Maven
-      run: | 
-        mvn -ntp spring-boot:run -Dspring-boot.run.arguments="--spring.jpa.hibernate.ddl-auto=validate"&
+    - name: Start the application, which checks the schema against the entities
+      run: |
+        # Where Maven's output goes as well, to find out what went wrong.
+        LOG="${RUNNER_TEMP}/application.log"
+        mvn -ntp org.springframework.boot:spring-boot-maven-plugin:run -Dspring-boot.run.arguments="--spring.jpa.hibernate.ddl-auto=validate" > >(tee "$LOG") 2>&1 &
         SERVER_PROCESS_ID=$!
-        ELAPSED=0
-        TIMEOUT=150
-        while [ "$ELAPSED" -lt "$TIMEOUT" ]; do
+        # Seconds. A start takes less than one minute, but Maven can lose two or three more on
+        # downloads that Maven Central refuses (ucsb-cs156/workflows#126).
+        LIMIT=300
+        SECONDS=0 # bash counts this one up by itself
+        while [ "$SECONDS" -lt "$LIMIT" ]; do
           if curl -sf "http://localhost:8080"; then
             echo "server successfully reached. DB is valid."
             kill "$SERVER_PROCESS_ID"
             exit 0
-          elif ! kill -0 $SERVER_PROCESS_ID &> /dev/null; then
-            break;
+          elif ! kill -0 "$SERVER_PROCESS_ID" 2> /dev/null; then
+            break
           fi
-          sleep 30
-          ELAPSED=$((ELAPSED + 30))
+          sleep 5
         done
-        echo "::error::Your database migrations do not match your entity files. Please inspect any changes made to your migration files or entities."
-        echo "::error::The problematic changes should be listed by Spring Boot above."
+        if grep -q "Schema-validation:" "$LOG"; then
+          echo "::error::Your database migrations do not match your entity files. Please inspect any changes made to your migration files or entities."
+          grep -o "Schema-validation:.*" "$LOG" | sort -u | head -5 | sed 's/^/::error::/'
+        elif grep -E "\[(ERROR|FATAL)\]" "$LOG" | grep -q "status code: 429"; then
+          echo "::error::Maven Central refused a download (429 Too Many Requests). This has nothing to do with your code: re-run this job in a few minutes."
+        elif kill -0 "$SERVER_PROCESS_ID" 2> /dev/null; then
+          echo "::error::The application did not answer within ${LIMIT} seconds, so the schema was not checked. The log above shows how far it got."
+        else
+          echo "::error::The application stopped before the schema was checked, for example because of a migration that fails. The reason is in the log above."
+        fi
         exit 1

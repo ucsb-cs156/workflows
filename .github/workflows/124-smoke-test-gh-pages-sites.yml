@@ -15,6 +15,7 @@ name: "124-smoke-test-gh-pages-sites: does each report link on a project's site 
 #                          "Coverage artifacts were not generated ..."
 #   stryker/mutation.html  a Stryker mutation testing report
 #   storybook-coverage     a Storybook coverage report
+#   accessibility          an accessibility (WCAG 2.1 AA) report
 #   chromatic              a page that forwards to a chromatic.com address
 #   chromatic/build.html   the same
 #

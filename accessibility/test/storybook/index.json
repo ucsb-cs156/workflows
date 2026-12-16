@@ -1,0 +1,13 @@
+{
+  "v": 5,
+  "entries": {
+    "pages-home--docs": { "type": "docs", "id": "pages-home--docs", "title": "Pages/Home", "name": "Docs" },
+    "pages-home--clean": { "type": "story", "id": "pages-home--clean", "title": "Pages/Home", "name": "Clean" },
+    "pages-home--no-label": { "type": "story", "id": "pages-home--no-label", "title": "Pages/Home", "name": "No Label" },
+    "pages-home--contrast": { "type": "story", "id": "pages-home--contrast", "title": "Pages/Home", "name": "Contrast <b>" },
+    "pages-home--minor": { "type": "story", "id": "pages-home--minor", "title": "Pages/Home", "name": "Minor Impact" },
+    "pages-home--best-practice": { "type": "story", "id": "pages-home--best-practice", "title": "Pages/Home", "name": "Best Practice Only" },
+    "pages-home--undecided": { "type": "story", "id": "pages-home--undecided", "title": "Pages/Home", "name": "Undecided" },
+    "pages-home--broken": { "type": "story", "id": "pages-home--broken", "title": "Pages/Home", "name": "Broken" }
+  }
+}
