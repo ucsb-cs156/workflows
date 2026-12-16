@@ -1,8 +1,8 @@
 # Publishes one report to a project's GitHub Pages site (the branch gh-pages).
 #
 # The other workflows that make reports call this one as their last job, and do
-# not write to gh-pages themselves (ucsb-cs156/workflows#50).  So far only
-# 12-backend-jacoco.yml does; the others follow.  Project repos do not call it.
+# not write to gh-pages themselves (ucsb-cs156/workflows#50).  So far 12, 13, 14, 56
+# and 58 do; the others follow.  Project repos do not call it.
 #
 # What this is for:
 #
@@ -41,6 +41,11 @@
 #
 # Do not take TARGET from an output of the job that builds: the code that runs
 # there could then choose which part of the site is replaced.
+#
+# The step that uploads the artifact needs "overwrite: true", and no other job of the
+# same run may use the same name.  GitHub allows two artifacts with one name, for
+# example when a failed job is run again, and then it is not certain which one is
+# downloaded here.
 #
 # When the run has no such artifact, nothing is published and the job is still
 # green.  Do not skip the job instead: 00-all-checks-pass.yml counts a skipped

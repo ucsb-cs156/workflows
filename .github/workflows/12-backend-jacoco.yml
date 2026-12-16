@@ -121,6 +121,7 @@ jobs:
         name: jacoco-report
         path: target/site/jacoco
         if-no-files-found: warn
+        overwrite: true # when a failed job is run again, its new report has to replace the old one
 
   publish:
     needs: [build-jacoco-report]

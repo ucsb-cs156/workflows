@@ -1,97 +1,69 @@
-# Creates/Resets the gh-pages branch to the intended start state
+# Builds the javadoc of a pull request, and publishes it at prs/<number>/javadoc.
+#
+# The first job builds, and can only read the repository.  The second one
+# publishes the report to gh-pages, through 05-gh-pages-publish.yml, which says
+# why these are two jobs (ucsb-cs156/workflows#50).
 
 name: "58-javadoc-pr: Update javadoc for a pr to main"
 on:
   workflow_call:
     secrets:
-      GH_TOKEN:
-        required: true
-      
+      GH_TOKEN: # not used any more; kept so that existing callers keep working
+        required: false
+
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
-jobs: 
-  get-pr-num:
-    name: Get PR Number
-    runs-on: ubuntu-latest
-    outputs:
-      pr_number: ${{ steps.get-pr-num.outputs.pr_number }}
-      branch_name: ${{ steps.get-branch-name.outputs.branch_name }}
-    steps:
-    - name: Checkout repo
-      uses: actions/checkout@v7
-      with:
-        fetch-depth: 1
-        token: ${{ secrets.GH_TOKEN }}
-    - name: Get PR number
-      id: get-pr-num
-      run: |
-         echo "GITHUB_EVENT_PATH=${GITHUB_EVENT_PATH}"
-         pr_number=$(jq --raw-output .pull_request.number "$GITHUB_EVENT_PATH")
-         echo "pr_number=${pr_number}" 
-         echo "pr_number=${pr_number}" >> "$GITHUB_OUTPUT"
-    - name: Figure out Branch name
-      id: get-branch-name
-      run: | 
-          echo "GITHUB_HEAD_REF=${GITHUB_HEAD_REF}"
-          GITHUB_REF_CLEANED=${GITHUB_REF/refs\/heads\//}
-          echo "GITHUB_REF_CLEANED=${GITHUB_REF_CLEANED}"
-          GITHUB_REF_CLEANED=${GITHUB_REF_CLEANED//\//-}
-          echo "GITHUB_REF_CLEANED=${GITHUB_REF_CLEANED}"
-          BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_CLEANED}}"
-          echo "branch_name=${BRANCH}"
-          echo "branch_name=${BRANCH}" >> "$GITHUB_OUTPUT"
-
+jobs:
   build-javadoc-for-this-pr:
-    name: Javadoc (PR ${{ needs.get-pr-num.outputs.pr_number }}, Branch ${{ needs.get-pr-num.outputs.branch_name }})
+    name: Javadoc (PR ${{ github.event.pull_request.number || 'none' }}, Branch ${{ github.head_ref || github.ref_name }})
     runs-on: ubuntu-latest
-    needs: [get-pr-num]        
     env:
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
-      JAVA_DISTRIBUTION: ${{ vars.JAVA_DISTRIBUTION || 'temurin' }} 
+      JAVA_DISTRIBUTION: ${{ vars.JAVA_DISTRIBUTION || 'temurin' }}
 
     steps:
-    - name: Debugging output
-      run: |
-        echo "pr_number=${{needs.get-pr-num.outputs.pr_number}}"
-        echo "branch_name=${{needs.get-pr-num.outputs.branch_name}}"
-
     - name: Checkout repo
       uses: actions/checkout@v7
       with:
-        ref: ${{ needs.get-pr-num.outputs.branch_name }}
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
         fetch-depth: 1
-        token: ${{ secrets.GH_TOKEN }}
 
     - name: Set up Java (version from .java-version file)
       uses: actions/setup-java@v6
       with:
-         distribution: ${{ env.JAVA_DISTRIBUTION }} 
+         distribution: ${{ env.JAVA_DISTRIBUTION }}
          java-version-file: ./.java-version
          cache: 'maven'
-         cache-dependency-path: 'pom.xml' 
-         
+         cache-dependency-path: 'pom.xml'
+
     - name: Build javadoc
-      run: |
-         mkdir -p target/reports/apidocs
-         mvn -ntp -DskipTests org.apache.maven.plugins:maven-javadoc-plugin:javadoc
- 
-    - name: Deploy 🚀    
-      if: always() # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
+      run: mvn -ntp -B -DskipTests org.apache.maven.plugins:maven-javadoc-plugin:javadoc
+
+    # Only when the build passed: after a failure, the javadoc on the site stays as it is.
+    - name: Upload javadoc to Artifacts
+      if: ${{ github.event.pull_request.number }}
+      uses: actions/upload-artifact@v7
       with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: target/reports/apidocs # The folder where mvn -ntp javadoc:javadoc outputs the javadoc files
-          clean: true # Automatically remove deleted files from the deploy branch
-          target-folder: prs/${{ needs.get-pr-num.outputs.pr_number }}/javadoc # The folder that we serve our javadoc files from 
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-  
-  
- 
+        name: javadoc-pr
+        path: target/reports/apidocs # The folder where the javadoc plugin puts the files
+        if-no-files-found: error
+        overwrite: true # when a failed job is run again
+
+    - name: Say why a run that was started by hand publishes nothing
+      if: ${{ !github.event.pull_request.number }}
+      run: echo "::notice title=Not published::This run was started by hand, so it does not belong to a pull request, and there is no place on the site for its javadoc. It only shows that the javadoc can be built."
+
+  publish:
+    needs: [build-javadoc-for-this-pr]
+    if: ${{ !cancelled() && needs.build-javadoc-for-this-pr.result != 'cancelled' }}
+    permissions:
+      contents: write
+    uses: $/.github/workflows/05-gh-pages-publish.yml
+    with:
+      ARTIFACT: javadoc-pr
+      TARGET: prs/${{ github.event.pull_request.number || 'none' }}/javadoc
+      NAME: Javadoc of this pull request
+      ABOUT: >-
+        Javadoc turns the comments in the Java code that start with `/**` into web pages, which
+        describe each class and its methods for people who want to use them.
+      BUILD_RESULT: ${{ needs.build-javadoc-for-this-pr.result }}

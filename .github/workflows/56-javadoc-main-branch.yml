@@ -1,21 +1,22 @@
+# The first job builds, and can only read the repository.  The second one
+# publishes the report to gh-pages, through 05-gh-pages-publish.yml, which says
+# why these are two jobs (ucsb-cs156/workflows#50).
+
 name: "56-javadoc-main-branch: Update javadoc when main branch changes"
 on:
   workflow_call:
     secrets:
-      GH_TOKEN:
-        required: true
+      GH_TOKEN: # not used any more; kept so that existing callers keep working
+        required: false
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 jobs: 
   build-javadoc-main:
     name: Build Javadoc (main branch)
     runs-on: ubuntu-latest
     env:
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
       JAVA_DISTRIBUTION: ${{ vars.JAVA_DISTRIBUTION || 'temurin' }} 
     steps:
     - name: Checkout local code to establish repo
@@ -30,17 +31,26 @@ jobs:
     - name: Build javadoc
       run: mvn -ntp -B -DskipTests org.apache.maven.plugins:maven-javadoc-plugin:javadoc
 
-    - name: Deploy 🚀    
-      if: always() # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
+    # Only when the build passed: after a failure, the javadoc on the site stays as it is.
+    - name: Upload javadoc to Artifacts
+      uses: actions/upload-artifact@v7
       with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: target/reports/apidocs # The folder where mvn -ntp javadoc:javadoc outputs the javadoc files
-          clean: true # Automatically remove deleted files from the deploy branch
-          target-folder: javadoc # The folder that we serve our javadoc files from 
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
+        name: javadoc-main
+        path: target/reports/apidocs # The folder where the javadoc plugin puts the files
+        if-no-files-found: error
+        overwrite: true # when a failed job is run again
+
+  publish:
+    needs: [build-javadoc-main]
+    if: ${{ !cancelled() && needs.build-javadoc-main.result != 'cancelled' }}
+    permissions:
+      contents: write
+    uses: $/.github/workflows/05-gh-pages-publish.yml
+    with:
+      ARTIFACT: javadoc-main
+      TARGET: javadoc
+      NAME: Javadoc of the main branch
+      ABOUT: >-
+        Javadoc turns the comments in the Java code that start with `/**` into web pages, which
+        describe each class and its methods for people who want to use them.
+      BUILD_RESULT: ${{ needs.build-javadoc-main.result }}
