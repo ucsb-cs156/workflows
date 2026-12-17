@@ -23,7 +23,8 @@ with `uses: ucsb-cs156/workflows/.github/workflows/<file>@main`. So a change tha
 merged to `main` here is live in every client at once, without a change there.
 
 `.github/workflows/124-smoke-test-gh-pages-sites.yml` has the same list, in its
-dropdown and in its matrix. When a client is added or removed, change both.
+dropdown and in its matrix, and so has `python/running_times.py`. When a client is added or
+removed, change all of them; a unit test (`python/test_running_times.py`) fails when they differ.
 
 The repositories of student teams, in one GitHub organization per quarter (for example
 `ucsb-cs156-f26`), are copies of the clients and call the workflows here in the same way.

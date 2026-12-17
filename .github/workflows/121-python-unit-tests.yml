@@ -10,11 +10,17 @@ on:
     paths:
       - python/**
       - .github/workflows/121-python-unit-tests.yml
+      # test_running_times.py compares the lists of client repos in these two.
+      - CLAUDE.md
+      - .github/workflows/124-smoke-test-gh-pages-sites.yml
   push:
     branches: [main]
     paths:
       - python/**
       - .github/workflows/121-python-unit-tests.yml
+      # test_running_times.py compares the lists of client repos in these two.
+      - CLAUDE.md
+      - .github/workflows/124-smoke-test-gh-pages-sites.yml
 
 jobs:
   unittest:

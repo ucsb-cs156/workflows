@@ -109,6 +109,14 @@ Each workflow starts with a comment showing an example invocation.
   `python/gh_pages_smoke_test.py` (tests in `python/test_gh_pages_smoke_test.py`, with saved
   pages in `python/fixtures/gh_pages_smoke_test/`); a new kind of report needs an entry in `KINDS`
   there.
+* `130-running-times-report.yml`: every day, and when started by hand in this repository, makes the
+  report at <https://ucsb-cs156.github.io/workflows/>: for `12`, `13`, `14`, `32`, `33`, `34` and
+  `41` in each of the eight project repos of `ucsb-cs156`, the time limit here and in the repo, and
+  the shortest, longest and average running time of the last 30 days (#146). Use it to choose a
+  `TIMEOUT`, or to see which workflow has become slow. It reads public data only and changes
+  nothing in the project repos. On a pull request that changes it, the page is an artifact of the
+  run and is not published. What counts as a run, and as its running time, is at the top of
+  `python/running_times.py` (tests in `python/test_running_times.py`).
 * `32-frontend-coverage.yml`: runs `npm test` in `frontend/` (Vitest) and publishes
   `frontend/coverage` to the repo's GitHub Pages site (`coverage/` for main, `prs/<N>/coverage/`
   for PRs). After `npm test` passes, a step fails the job when `frontend/coverage/index.html` does

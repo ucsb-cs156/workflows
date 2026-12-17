@@ -1,0 +1,67 @@
+name: "130-running-times-report: how long do the workflows take in each client repo?"
+
+# Makes the page at https://ucsb-cs156.github.io/workflows/ (ucsb-cs156/workflows#146):
+# a table with the time limits and the running times of 12, 13, 14, 32, 33, 34 and 41 in
+# each client repo, over the last 30 days.  The work is done by python/running_times.py,
+# which also says which runs count and what is measured.
+#
+# Runs every day, and when it is started by hand (Actions, this workflow, "Run workflow").
+# On a pull request that changes it, the page is only made, not published; to look at it,
+# download the artifact "running-times" from the page of the run.
+#
+# The site is the branch gh-pages of THIS repository.  Publishing goes through 05, as in
+# the project repos.
+#
+# It takes about 80 requests to GitHub, and the token of a run has 1000 an hour.
+
+on:
+  schedule:
+    - cron: '17 11 * * *' # every day at 11:17 UTC, early morning in Santa Barbara
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/130-running-times-report.yml'
+      - 'python/running_times.py'
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    name: Make the report
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - name: Read the runs of the last 30 days, and make the page
+        env:
+          GH_TOKEN: ${{ github.token }} # the client repos are public, so this token can read them
+        run: python3 python/running_times.py --output site
+      - name: Upload the page to Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: running-times
+          path: site
+          if-no-files-found: error
+          overwrite: true # when a failed job is run again
+
+  publish:
+    needs: [report]
+    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: write
+    uses: $/.github/workflows/05-gh-pages-publish.yml
+    with:
+      ARTIFACT: running-times
+      TARGET: .
+      CLEAN: false # only replace index.html; anything else on the site stays
+      NAME: Running times of the CI/CD workflows
+      ABOUT: >-
+        The time limits and the running times of the slower workflows in each client repo, over the
+        last 30 days.
+      BUILD_RESULT: ${{ needs.report.result }}
