@@ -22,9 +22,11 @@ jobs:
   enforce:
     runs-on: ubuntu-latest
     if: github.event.pull_request.head.repo.full_name == github.repository
-    permissions:
-      actions: read
-      pull-requests: write
+    # There is no "permissions:" here on purpose. If this job asks for more than the
+    # wrapper in a client repo grants, GitHub does not start the run at all (startup
+    # failure), and the PR gets no "enforce" check. Without it, the job has what the
+    # wrapper grants. The step "Apply CI Labels" needs "pull-requests: write"; with less
+    # it changes no labels, and the job still passes or fails because of the checks alone.
     steps:
       - name: Wait for all other checks to finish
         id: wait-for-checks
