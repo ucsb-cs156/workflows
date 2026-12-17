@@ -3,8 +3,8 @@ name: "122-test-gh-pages-deploy-contention: many jobs publish to one branch at o
 # Integration test for the two ways in which the workflows of this repo publish to
 # gh-pages:
 #
-#   * the "Deploy 🚀" step (01, 04, 13, 14, 32, 33, 34, 37, 38, 52, 53, 54, 55, 56, 58);
-#   * the shared publisher, 05-gh-pages-publish.yml (12), which is to replace
+#   * the "Deploy 🚀" step (01, 04, 32, 33, 34, 37, 38, 52, 53, 54, 55);
+#   * the shared publisher, 05-gh-pages-publish.yml (12, 13, 14, 56, 58), which is to replace
 #     that step everywhere (ucsb-cs156/workflows#50).
 #
 # Several jobs publish to the same scratch branch of THIS repo at the same
@@ -42,9 +42,6 @@ on:
       - '.github/workflows/05-gh-pages-publish.yml'
       - 'python/gh_pages_publish.py'
       - 'python/gh_pages_prune.py' # 05 uses a part of it
-      - '.github/workflows/12-backend-jacoco.yml'
-      - '.github/workflows/13-backend-incremental-pitest.yml'
-      - '.github/workflows/14-backend-pitest.yml'
       - '.github/workflows/32-frontend-coverage.yml'
       - '.github/workflows/33-frontend-pr-mutation-testing.yml'
       - '.github/workflows/34-frontend-main-mutation-testing.yml'
@@ -54,8 +51,6 @@ on:
       - '.github/workflows/53-chromatic-main-branch.yml'
       - '.github/workflows/54-storybook-pr.yml'
       - '.github/workflows/55-chromatic-pr.yml'
-      - '.github/workflows/56-javadoc-main-branch.yml'
-      - '.github/workflows/58-javadoc-pr.yml'
       - '.github/workflows/122-test-gh-pages-deploy-contention.yml'
 
 permissions:

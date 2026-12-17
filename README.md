@@ -82,8 +82,8 @@ Each workflow starts with a comment showing an example invocation.
   the other workflows here as their last job, not by project repos. Publishes of a repo wait in one
   queue, so they do not collide, and the job that builds and tests needs only read access, because
   it no longer writes to `gh-pages` itself. It also writes a summary for students at the end of the
-  run: where the report is, what it shows, and how the workflows work together. So far `12` uses it;
-  the other workflows that publish are to follow (#50). The header of the file shows how to call it.
+  run: where the report is, what it shows, and how the workflows work together. So far `12`, `13`, `14`,
+  `56` and `58` use it; the other workflows that publish are to follow (#50). The header of the file shows how to call it.
   The work is done by `python/gh_pages_publish.py` (tests in `python/test_gh_pages_publish.py`), which
   adds the report without downloading the site. `122-test-gh-pages-deploy-contention.yml` tests it,
   and the deploy step that the other workflows still have, with many publishers at once.

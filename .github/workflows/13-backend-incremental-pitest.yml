@@ -1,13 +1,17 @@
 # This workflow will build a Java project with Maven
 # For more information see: https://help.github.com/actions/language-and-framework-guides/building-and-testing-java-with-maven
+#
+# The first job builds, and can only read the repository.  The second one
+# publishes the report to gh-pages, through 05-gh-pages-publish.yml, which says
+# why these are two jobs (ucsb-cs156/workflows#50).
 
 name: "13-backend-incremental-pitest: Java Mutation Testing (Pitest)"
 
 on:
   workflow_call:
     secrets:
-      GH_TOKEN:
-        required: true
+      GH_TOKEN: # not used any more; kept so that existing callers keep working
+        required: false
     inputs:
       JAVA_DISTRIBUTION:
         required: false
@@ -19,10 +23,8 @@ on:
         default: 10
 
 permissions:
-  contents: write
-  pages: write
-  pull-requests: read
-  actions: read
+  contents: read
+  actions: read # download the history of earlier runs
 
 jobs:
   build:
@@ -56,7 +58,7 @@ jobs:
       id: download-artifact
       uses: dawidd6/action-download-artifact@v28
       with:
-        github_token: ${{ secrets.GH_TOKEN }}
+        github_token: ${{ github.token }}
         branch: ${{ env.branch_name }}
         name: pitest-${{env.branch_name_cleaned}}-history.bin
         path: target/pit-history
@@ -67,7 +69,7 @@ jobs:
       if: steps.download-artifact.outputs.found_artifact != 'true'
       uses: dawidd6/action-download-artifact@v28
       with:
-        github_token: ${{ secrets.GH_TOKEN }}
+        github_token: ${{ github.token }}
         branch: main
         name: pitest-main-history.bin
         path: target/pit-history
@@ -142,42 +144,33 @@ jobs:
       with:
         name: pitest-${{env.branch_name_cleaned}}-history.bin
         path: target/pit-history/history.bin
+    # overwrite: when a failed job is run again, its new report has to replace the old one.
+    # 13 and 14 run in the same workflow run, so the names of their artifacts must differ.
     - name: Upload Pitest Report to Artifacts
-      if: always() # always upload artifacts, even if tests fail
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v7
       with:
-        name: pitest
-        path: target/pit-reports/* 
+        name: pitest-incremental-report
+        path: target/pit-reports
+        if-no-files-found: warn
+        overwrite: true
 
-    - name: Get PR number
-      if: always() # always upload artifacts, even if tests fail
-      id: get-pr-num
-      run: |
-        echo "GITHUB_EVENT_PATH=${GITHUB_EVENT_PATH}"
-        pr_number=$(jq --raw-output .pull_request.number "$GITHUB_EVENT_PATH")
-        echo "pr_number=${pr_number}" 
-        echo "pr_number=${pr_number}" >> "$GITHUB_ENV"
-
-        if [ "${pr_number}" == "null" ]; then
-          prefix=""
-        else
-          prefix="prs/${pr_number}/"
-        fi
-        echo "prefix=${prefix}"
-        echo "prefix=${prefix}" >> "$GITHUB_ENV"
-        
-    - name: Deploy 🚀
-      if: always() # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          branch: gh-pages # The branch the action should deploy to.
-          folder: target/pit-reports # The folder where the files we want to publish are located
-          clean: true # Automatically remove deleted files from the deploy branch
-          target-folder: ${{env.prefix}}pitest # The folder that we serve our files from
-          token: ${{ secrets.GH_TOKEN }}
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
+  publish:
+    needs: [build]
+    # Also when the first job failed (e.g. a mutant survived): the report helps then too.
+    if: ${{ !cancelled() && needs.build.result != 'cancelled' }}
+    permissions:
+      contents: write
+    uses: $/.github/workflows/05-gh-pages-publish.yml
+    with:
+      ARTIFACT: pitest-incremental-report
+      TARGET: ${{ github.event.pull_request.number && format('prs/{0}/pitest', github.event.pull_request.number) || 'pitest' }}
+      NAME: Java mutation testing, incremental (Pitest)
+      ABOUT: >-
+        Pitest makes small changes in the Java code, called *mutants* (for example `<` becomes `<=`),
+        and runs the tests against each one. A mutant that no test notices has *survived*: it shows
+        a place where a real mistake would go unnoticed too. The run is green only when the tests
+        catch every mutant.
+        This is the quick run, which reuses the results of earlier runs. When it passes, a full run
+        follows, and its report replaces this one.
+      BUILD_RESULT: ${{ needs.build.result }}

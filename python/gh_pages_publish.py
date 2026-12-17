@@ -269,12 +269,12 @@ HOW_IT_WORKS = """
 
 ```text
  a push, or a       one workflow for       report saved as        branch            website
- pull request  -->  each kind of check --> an "artifact"     -->  gh-pages     -->  (GitHub Pages)
-                    (all at once)          (end of job 1)         (job 2: here)
+ pull request  -->  each task         -->  an "artifact"     -->  gh-pages     -->  (GitHub Pages)
+                    (all at once)          (the first job)        (this job)
 ```
 
-1. **Something changed.** GitHub looks in the folder `.github/workflows` and starts each workflow whose `on:` part matches, for example a push that changes files in `src`. Each workflow checks one thing, and they run at the same time, each on a computer of its own.
-2. **The first job of this workflow did the check** and saved the report as an *artifact*: files that GitHub keeps with the run, so that another job can use them.
+1. **Something changed.** GitHub looks in the folder `.github/workflows` and starts each workflow whose `on:` part matches, for example a push that changes files in `src`. Each workflow has one task, and they run at the same time, each on a computer of its own.
+2. **The first job did the work**, and saved the report as an *artifact*: files that GitHub keeps with the run, so that another job can use them.
 3. **This job published the report.** It added the files to the branch `gh-pages`, which holds the project's website and not its source code.
 4. **GitHub Pages turns that branch into a website.** {index}
 5. **On a pull request, `00 - All Checks Pass` comes last.** It waits for all the other checks, and is green only when all of them are.
