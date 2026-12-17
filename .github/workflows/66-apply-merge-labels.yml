@@ -1,0 +1,25 @@
+name: 66-apply-merge-labels.yml
+on:
+  workflow_call:
+
+permissions:
+  pull-requests: write
+
+jobs:
+  apply-merge-labels:
+    if: github.repository_owner != 'ucsb-cs156'
+    permissions:
+      pull-requests: write
+    name: Apply FIXME-Merge Labels
+    runs-on: ubuntu-latest
+    steps:
+      - name: Apply FIXME-Merge Labels
+        id: apply-merge-labels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          OPEN_PRS=$(gh pr list --json number --jq '.[].number')
+          for PR_NUMBER in $OPEN_PRS; do
+            gh pr edit "$PR_NUMBER" --add-label "FIXME - Update Branch"
+          done
