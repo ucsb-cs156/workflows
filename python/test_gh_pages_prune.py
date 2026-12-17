@@ -2,18 +2,23 @@
 Unit tests for gh_pages_prune.py.
 
 The tests of the git part make small repositories in a temporary folder and
-use one of them as the "remote"; nothing touches the network.
+use one of them as the "remote"; nothing touches the network.  How the folders are
+removed is tested in test_gh_pages_publish.py.
 
 Run from the root of the ucsb-cs156/workflows repo with:
 
     python3 -m unittest python/test_gh_pages_prune.py
 """
 
+import contextlib
 import datetime as dt
+import io
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -151,8 +156,8 @@ def git(folder, *args):
     return result.stdout.strip()
 
 
-class GitTests(unittest.TestCase):
-    """The part that changes the branch, against a local repository as the remote."""
+class BranchCase(unittest.TestCase):
+    """A local repository that stands in for the one on GitHub."""
 
     FILES = {
         "index.md": "the index page",
@@ -160,16 +165,16 @@ class GitTests(unittest.TestCase):
         "prs/7/javadoc/index.html": "javadoc of PR 7",
         "prs/7/coverage/index.html": "coverage of PR 7",
         "prs/8/jacoco/index.html": "jacoco of PR 8",
-        "prs/9/pitest/index.html": "pitest of PR 9",
         "prs/javadoc/index.html": "made by mistake",
         "prs/notes/readme.txt": "somebody's notes",
     }
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        self.remote = root / "remote.git"
-        self.work = root / "work"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.remote = self.root / "remote.git"
+        self.work = self.root / "work"
         self.remote.mkdir()
         git(self.remote, "init", "--bare", "--quiet", ".")
         self.work.mkdir()
@@ -183,138 +188,72 @@ class GitTests(unittest.TestCase):
         git(self.work, "commit", "--quiet", "-m", "the site")
         git(self.work, "remote", "add", "origin", str(self.remote))
         git(self.work, "push", "--quiet", "origin", "gh-pages")
-        self.scratch = root / "scratch"
-        self.scratch.mkdir()
-        self.branch = gpp.Branch(str(self.remote), "gh-pages", str(self.scratch))
 
-    def tearDown(self):
-        self.tmp.cleanup()
 
-    def remote_files(self):
-        listing = git(self.remote, "ls-tree", "-r", "--name-only", "gh-pages")
-        return set(listing.splitlines())
-
-    def remote_commits(self):
-        return int(git(self.remote, "rev-list", "--count", "gh-pages"))
-
-    def another_publisher_pushes(self, path="coverage/index.html"):
-        file = self.work / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text("published by another workflow")
-        git(self.work, "add", "-A")
-        git(self.work, "commit", "--quiet", "-m", "another publisher")
-        git(self.work, "push", "--quiet", "origin", "gh-pages")
-
-    def decide(self, remove):
-        def decide(names):
-            self.seen = names
-            return [gpp.Folder(n, gpp.REMOVE if n in remove else gpp.KEEP_OPEN) for n in names]
-        return decide
+class BranchTests(BranchCase):
+    def branch(self, name="gh-pages", url=None):
+        return gpp.Branch(url or str(self.remote), name, str(self.root / "scratch"))
 
     def test_it_lists_the_folders_under_prs(self):
-        tip = self.branch.fetch()
-        self.assertEqual(sorted(self.branch.folders(tip)), ["7", "8", "9", "javadoc", "notes"])
+        branch = self.branch()
+        self.assertEqual(sorted(branch.folders(branch.tip())), ["7", "8", "javadoc", "notes"])
 
-    def test_it_removes_the_chosen_folders_in_one_commit_and_nothing_else(self):
-        before = self.remote_files()
-        folders, commit, rejected = gpp.prune(self.branch, self.decide({"7", "javadoc"}), dry_run=False)
-        self.assertEqual(rejected, 0)
-        self.assertEqual(self.remote_commits(), 2)
-        self.assertEqual(git(self.remote, "rev-parse", "gh-pages"), commit)
-        gone = {p for p in before if p.startswith("prs/7/") or p.startswith("prs/javadoc/")}
-        self.assertEqual(len(gone), 3)
-        self.assertEqual(self.remote_files(), before - gone)
-        # what is left is byte for byte what was there
-        self.assertEqual(git(self.remote, "show", "gh-pages:prs/8/jacoco/index.html"), "jacoco of PR 8")
-        self.assertEqual(git(self.remote, "show", "gh-pages:index.md"), "the index page")
-        message = git(self.remote, "log", "-1", "--format=%B", "gh-pages")
-        self.assertIn("2 closed pull request(s): 7, javadoc", message)
-
-    def test_a_dry_run_changes_nothing(self):
-        tip = git(self.remote, "rev-parse", "gh-pages")
-        folders, commit, _ = gpp.prune(self.branch, self.decide({"7", "8"}), dry_run=True)
-        self.assertIsNone(commit)
-        self.assertEqual(gpp.to_remove(folders), ["7", "8"])
-        self.assertEqual(git(self.remote, "rev-parse", "gh-pages"), tip)
-
-    def test_nothing_to_remove_makes_no_commit(self):
-        folders, commit, _ = gpp.prune(self.branch, self.decide(set()), dry_run=False)
-        self.assertIsNone(commit)
-        self.assertEqual(self.remote_commits(), 1)
-
-    def test_removing_every_folder_removes_prs_itself(self):
-        everything = {"7", "8", "9", "javadoc", "notes"}
-        gpp.prune(self.branch, self.decide(everything), dry_run=False)
-        self.assertEqual(self.remote_files(), {"index.md", "javadoc/index.html"})
-
-    def test_a_branch_without_prs_is_fine(self):
+    def test_a_branch_without_prs_has_none(self):
         git(self.work, "rm", "--quiet", "-r", "prs")
         git(self.work, "commit", "--quiet", "-m", "no prs")
         git(self.work, "push", "--quiet", "origin", "gh-pages")
-        folders, commit, _ = gpp.prune(self.branch, self.decide({"7"}), dry_run=False)
-        self.assertEqual((folders, commit), ([], None))
+        branch = self.branch()
+        self.assertEqual(branch.folders(branch.tip()), [])
 
-    def test_a_rejected_push_is_tried_again_from_the_new_tip_and_loses_nothing(self):
-        slept = []
+    def test_a_missing_branch_has_no_tip(self):
+        self.assertIsNone(self.branch("no-such-branch").tip())
 
-        class Racing(gpp.Branch):
-            """Lets another publisher push between our fetch and our first push."""
-            raced = False
-
-            def push(racing, commit):
-                if not racing.raced:
-                    racing.raced = True
-                    self.another_publisher_pushes()
-                return super().push(commit)
-
-        branch = Racing(str(self.remote), "gh-pages", str(self.scratch / "racing"))
-        folders, commit, rejected = gpp.prune(branch, self.decide({"8"}), dry_run=False, sleep=slept.append)
-        self.assertEqual(rejected, 1)
-        self.assertEqual(slept, [5])
-        files = self.remote_files()
-        self.assertIn("coverage/index.html", files)  # the other publisher's work is still there
-        self.assertNotIn("prs/8/jacoco/index.html", files)
-        self.assertIn("prs/7/javadoc/index.html", files)
-        self.assertEqual(self.remote_commits(), 3)  # the site, the other publisher, our one commit
-
-    def test_it_gives_up_after_the_allowed_attempts_without_forcing(self):
-        class AlwaysRacing(gpp.Branch):
-            count = 0
-
-            def push(racing, commit):
-                racing.count += 1
-                self.another_publisher_pushes(f"coverage/file{racing.count}.html")
-                return super().push(commit)
-
-        branch = AlwaysRacing(str(self.remote), "gh-pages", str(self.scratch / "always"))
-        with self.assertRaises(RuntimeError) as caught:
-            gpp.prune(branch, self.decide({"8"}), dry_run=False, attempts=3, sleep=lambda seconds: None)
-        self.assertIn("rejected 3 times", str(caught.exception))
-        self.assertIn("prs/8/jacoco/index.html", self.remote_files())  # nothing was removed
-        self.assertEqual(self.remote_commits(), 4)  # only the other publisher's commits were added
-
-    def test_a_folder_that_someone_else_removed_meanwhile_is_not_an_error(self):
-        class Racing(gpp.Branch):
-            raced = False
-
-            def push(racing, commit):
-                if not racing.raced:
-                    racing.raced = True
-                    git(self.work, "rm", "--quiet", "-r", "prs/8")
-                    git(self.work, "commit", "--quiet", "-m", "someone else removed it")
-                    git(self.work, "push", "--quiet", "origin", "gh-pages")
-                return super().push(commit)
-
-        branch = Racing(str(self.remote), "gh-pages", str(self.scratch / "meanwhile"))
-        folders, commit, rejected = gpp.prune(branch, self.decide({"8"}), dry_run=False, sleep=lambda s: None)
-        self.assertIsNone(commit)
-        self.assertEqual(rejected, 1)
-        self.assertEqual(self.remote_commits(), 2)
-
-    def test_a_missing_branch_is_reported(self):
-        branch = gpp.Branch(str(self.remote), "no-such-branch", str(self.scratch / "missing"))
+    def test_any_other_problem_is_not_taken_for_a_missing_branch(self):
         with self.assertRaises(RuntimeError):
-            gpp.prune(branch, self.decide(set()), dry_run=False)
+            self.branch(url=str(self.root / "no-such-repository")).tip()
+
+
+class MainTests(BranchCase):
+    def run_main(self, *args, remote=None):
+        out = io.StringIO()
+        long_ago = {"state": "closed", "closed_at": "2020-01-01T00:00:00Z", "merged_at": None}
+        with contextlib.redirect_stdout(out), \
+                unittest.mock.patch.object(gpp, "open_pull_requests", lambda repo: [8]), \
+                unittest.mock.patch.object(gpp, "lookup_pull_request", lambda repo: Lookup({7: long_ago})), \
+                unittest.mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(self.root / "summary.md")}):
+            code = gpp.main(["--repo", "o/r", "--remote-url", remote or str(self.remote), *args])
+        return code, out.getvalue()
+
+    def test_it_passes_the_folders_on_and_changes_nothing(self):
+        before = git(self.remote, "rev-parse", "gh-pages")
+        output = self.root / "output"
+        output.write_text("other=1\n")
+        code, out = self.run_main("--output", str(output))
+        self.assertEqual(code, 0)
+        self.assertEqual(output.read_text(), "other=1\nremove=prs/7 prs/javadoc\n")
+        self.assertIn("- 2 will be removed, by the job that publishes", out)
+        self.assertIn("- 2 will be removed", (self.root / "summary.md").read_text())
+        self.assertEqual(git(self.remote, "rev-parse", "gh-pages"), before)
+
+    def test_without_an_output_file_it_is_a_dry_run(self):
+        code, out = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertIn("Dry run", out)
+        self.assertIn("- 2 would be removed\n", out)
+
+    def test_a_site_that_does_not_exist_yet_is_not_an_error(self):
+        output = self.root / "output"
+        code, out = self.run_main("--branch", "no-such-branch", "--output", str(output))
+        self.assertEqual(code, 0)
+        self.assertIn("nothing to look at", out)
+        self.assertEqual(output.read_text(), "remove=\n")
+
+    def test_when_the_branch_cannot_be_read_nothing_is_passed_on(self):
+        output = self.root / "output"
+        code, out = self.run_main("--output", str(output), remote=str(self.root / "no-such-repository"))
+        self.assertEqual(code, 1)
+        self.assertIn("::error::", out)
+        self.assertFalse(output.exists())
 
 
 class SummaryTests(unittest.TestCase):
@@ -328,26 +267,27 @@ class SummaryTests(unittest.TestCase):
             gpp.Folder("notes", gpp.KEEP_UNKNOWN),
         ]
 
-    def test_a_real_run_says_what_was_removed_and_in_which_commit(self):
-        text = gpp.summary("ucsb-cs156/proj-dining", "gh-pages", self.folders(), False, "0123456789abcdef", 7, 50)
+    def test_it_says_what_will_be_removed_and_why(self):
+        text = gpp.summary("ucsb-cs156/proj-dining", "gh-pages", self.folders(), False, 7, 50)
+        self.assertIn("stays there for 7 days after the pull request is closed", text)
         self.assertIn("- 6 folders under `prs/`", text)
-        self.assertIn("- 2 removed, in commit `012345678`", text)
-        self.assertIn("- 1 kept, because their pull requests are open", text)
+        self.assertIn("- 2 will be removed, by the job that publishes", text)
+        self.assertIn("- 1 stay, because their pull requests are open", text)
         self.assertIn("less than 7 days ago", text)
         self.assertIn("- 1 not looked at yet: the limit of 50 per run was reached", text)
-        self.assertIn("| `prs/7/` | removed | merged on 2026-11-01 |", text)
+        self.assertIn("| `prs/7/` | will be removed | merged on 2026-11-01 |", text)
         self.assertIn("| `prs/notes/` | left alone: not a pull request number |", text)
         self.assertNotIn("Dry run", text)
         self.assertNotIn("`prs/8/`", text)  # open pull requests are counted, not listed
 
     def test_a_dry_run_says_would_be_removed(self):
-        text = gpp.summary("ucsb-cs156/proj-dining", "gh-pages", self.folders(), True, None, 7, 50)
-        self.assertIn("Dry run: nothing was changed.", text)
-        self.assertIn("- 2 would be removed", text)
+        text = gpp.summary("ucsb-cs156/proj-dining", "gh-pages", self.folders(), True, 7, 50)
+        self.assertIn("Dry run: nothing is changed.", text)
+        self.assertIn("- 2 would be removed\n", text)
         self.assertIn("| `prs/7/` | would be removed |", text)
 
     def test_no_prs_folder_is_said_in_words(self):
-        text = gpp.summary("ucsb-cs156/proj-dining", "gh-pages", [], False, None, 7, 50)
+        text = gpp.summary("ucsb-cs156/proj-dining", "gh-pages", [], False, 7, 50)
         self.assertIn("no `prs/` folder", text)
 
 
