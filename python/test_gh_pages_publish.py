@@ -166,6 +166,42 @@ class PublishTests(SiteCase):
         self.assertEqual(self.remote_files(), self.FILES)
         self.assertEqual(self.commits(), 1)
 
+    def test_without_a_report_the_old_one_can_be_removed(self):
+        result = self.publish("prs/7/jacoco", remove_if_empty=True)
+        self.assertEqual(result.files, 0)
+        self.assertEqual(git(self.remote, "rev-parse", "gh-pages"), result.commit)
+        self.assertEqual(self.remote_files(), self.without("prs/7/jacoco/"))
+
+    def test_removing_the_only_report_leaves_no_empty_folders(self):
+        self.publish("prs/8/jacoco", remove_if_empty=True)
+        self.assertEqual(self.remote_files(), self.without("prs/8/"))
+        self.assertEqual(git(self.remote, "ls-tree", "--name-only", "gh-pages:prs"), "7")
+
+    def test_removing_a_report_that_is_not_there_makes_no_commit(self):
+        for target in ("prs/99/jacoco", "prs/7/stryker", "stryker", "index.md/jacoco"):
+            with self.subTest(target):
+                self.assertIsNone(self.publish(target, remove_if_empty=True))
+        self.assertIsNone(self.publish("jacoco", site=self.site(branch="no-such-branch"), remove_if_empty=True))
+        self.assertEqual(self.remote_files(), self.FILES)
+        self.assertEqual(self.commits(), 1)
+
+    def test_removing_the_last_folder_of_the_branch(self):
+        self.publish("jacoco", {"index.html": "first"}, site=self.site(branch="new-pages"))
+        (self.report / "index.html").unlink()
+        self.publish("jacoco", site=self.site(branch="new-pages"), remove_if_empty=True)
+        self.assertEqual(self.remote_files("new-pages"), {})
+
+    def test_with_a_report_remove_if_empty_changes_nothing(self):
+        self.publish("prs/8/jacoco", {"index.html": "new"}, remove_if_empty=True)
+        self.assertEqual(self.remote_files(), {**self.FILES, "prs/8/jacoco/index.html": "new"})
+
+    def test_the_whole_site_is_never_removed(self):
+        with self.assertRaises(gpp.PublishError):
+            self.publish(".", remove_if_empty=True)
+        with self.assertRaises(gpp.PublishError):
+            self.publish("prs/7/jacoco", remove_if_empty=True, clean=False)
+        self.assertEqual(self.remote_files(), self.FILES)
+
     def test_a_branch_that_does_not_exist_is_made(self):
         self.publish("jacoco", {"index.html": "first"}, site=self.site(branch="new-pages"))
         self.assertEqual(self.remote_files("new-pages"), {"jacoco/index.html": "first"})
@@ -365,6 +401,27 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("The job before this one failed", text)
         self.assertNotIn("published anyway", text)
 
+    def test_nothing_to_publish_after_a_failed_check_is_not_called_normal(self):
+        self.assertNotIn("That is normal", self.summary(result=None, build_result="failure"))
+        self.assertIn("That is normal", self.summary(result=None, build_result="success"))
+
+    def test_a_removed_report_is_mentioned(self):
+        text = self.summary(result=gpp.Result("abc123", 0)).split("<details>")[0]
+        self.assertIn("taken off the website", text)
+        self.assertNotIn("Read the report", text)
+
+    def test_a_report_with_another_first_page(self):
+        text = self.summary(target="prs/943/stryker", page="mutation.html")
+        self.assertIn("<https://ucsb-cs156.github.io/proj-frontiers/prs/943/stryker/mutation.html>", text)
+
+    def test_no_link_to_a_page_that_is_not_there(self):
+        # only report-result.json was published: the run failed before it wrote the report
+        text = self.summary(result=gpp.Result("abc123", 1), build_result="failure", has_page=False).split("<details>")[0]
+        self.assertIn("No report: Java test coverage", text)
+        self.assertNotIn("Read the report", text)
+        self.assertNotIn("published anyway", text)
+        self.assertIn("The job before this one failed", text)
+
     def test_a_problem_with_publishing_is_not_blamed_on_the_code(self):
         text = self.summary(result=None, error="None of the 10 attempts worked.")
         self.assertIn("not with your code", text)
@@ -408,6 +465,21 @@ class MainTests(SiteCase):
         code, out = self.run_main("--target", "prs/7/jacoco")
         self.assertEqual(code, 0)
         self.assertIn("::notice title=Nothing to publish::", out)
+
+    def test_the_old_report_is_removed_when_asked(self):
+        code, out = self.run_main("--target", "prs/7/jacoco", "--remove-if-empty")
+        self.assertEqual(code, 0)
+        self.assertIn("::notice title=No report::", out)
+        self.assertNotIn("prs/7/jacoco/index.html", self.remote_files())
+
+    def test_the_summary_knows_whether_the_report_has_its_page(self):
+        write(self.report, {"report-result.json": "{}"})
+        self.run_main("--target", "prs/7/stryker", "--page", "mutation.html")
+        self.assertIn("No report", self.summary_file.read_text())
+        self.summary_file.unlink()
+        write(self.report, {"mutation.html": "the report"})
+        self.run_main("--target", "prs/7/stryker", "--page", "mutation.html")
+        self.assertIn("/r/prs/7/stryker/mutation.html>", self.summary_file.read_text())
 
     def test_an_empty_target_is_an_error(self):
         write(self.report, {"index.html": "new"})

@@ -43,6 +43,10 @@
 #       return worker;
 #     }),
 #   ];
+#
+# The first job builds, and can only read the repository.  The second one
+# publishes the Storybook to gh-pages, through 05-gh-pages-publish.yml, which says
+# why these are two jobs (ucsb-cs156/workflows#50).
 
 name: "52-storybook-main-branch: Publish the Storybook of the main branch"
 
@@ -55,7 +59,7 @@ on:
         default: 20
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   storybook-main:
@@ -82,17 +86,29 @@ jobs:
         working-directory: ./frontend
         run: npx storybook build --disable-telemetry --output-dir storybook-static
 
-      # No `always()` here: when the build fails, the Storybook on the site stays.
-      - name: Deploy 🚀
-        uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
+      # No "if:" here: when the build fails, nothing is published, and the Storybook on
+      # the site stays.
+      - name: Upload the Storybook to Artifacts
+        uses: actions/upload-artifact@v7
         with:
-          action: JamesIves/github-pages-deploy-action@v4
-          attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-          attempt_delay: 5000 # ms between attempts
-          with: |
-            branch: gh-pages # The branch the action should deploy to.
-            folder: frontend/storybook-static # source
-            clean: true # Automatically remove deleted files from the deploy branch
-            target-folder: storybook # The folder that we serve the Storybook from
-            force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-            attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
+          name: storybook
+          path: frontend/storybook-static
+          if-no-files-found: error
+          retention-days: 7 # it is large, and is only needed until it is published
+          overwrite: true # when a failed job is run again, its new report has to replace the old one
+
+  publish:
+    needs: [storybook-main]
+    if: ${{ !cancelled() && needs.storybook-main.result != 'cancelled' }}
+    permissions:
+      contents: write
+    uses: $/.github/workflows/05-gh-pages-publish.yml
+    with:
+      ARTIFACT: storybook
+      TARGET: storybook
+      NAME: Storybook of the main branch
+      ABOUT: >-
+        The Storybook shows the React components and pages of the frontend, each in several states, with
+        made-up data and without a backend. Use it to look at a component without starting the whole
+        application.
+      BUILD_RESULT: ${{ needs.storybook-main.result }}
