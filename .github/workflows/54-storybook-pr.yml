@@ -32,6 +32,12 @@
 # What is built is the newest commit of the branch, as in workflow 55, and not its
 # merge with main.  A manual run is started on a branch, and publishes to the folder
 # of the open pull request of that branch.
+#
+# There are three jobs.  Only the second one runs code of the pull request, and it can
+# only read the repository.  The first finds out where the Storybook goes, so that this
+# code cannot choose another folder of the site.  The third publishes to gh-pages,
+# through 05-gh-pages-publish.yml, which says why that is a job of its own
+# (ucsb-cs156/workflows#50).
 
 name: "54-storybook-pr: Publish the Storybook of a pull request"
 
@@ -44,14 +50,17 @@ on:
         default: 20
 
 permissions:
-  contents: write
-  pull-requests: read
+  contents: read
 
 jobs:
-  storybook-pr:
-    name: Storybook (PR)
+  find-pr:
+    name: Find the pull request
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.TIMEOUT }}
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
 
     steps:
       - name: Find the pull request
@@ -73,6 +82,13 @@ jobs:
           echo "Pull request ${number}"
           echo "number=${number}" >> "$GITHUB_OUTPUT"
 
+  storybook-pr:
+    name: Storybook (PR)
+    needs: [find-pr]
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.TIMEOUT }}
+
+    steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
@@ -93,23 +109,29 @@ jobs:
         working-directory: ./frontend
         run: npx storybook build --disable-telemetry --output-dir storybook-static
 
-      # No `always()` here: when the build fails, the Storybook on the site stays.
-      - name: Deploy 🚀
-        uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
+      # No "if:" here: when the build fails, nothing is published, and the Storybook on
+      # the site stays.
+      - name: Upload the Storybook to Artifacts
+        uses: actions/upload-artifact@v7
         with:
-          action: JamesIves/github-pages-deploy-action@v4
-          attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-          attempt_delay: 5000 # ms between attempts
-          with: |
-            branch: gh-pages # The branch the action should deploy to.
-            folder: frontend/storybook-static # source
-            clean: true # Automatically remove deleted files from the deploy branch
-            target-folder: prs/${{ steps.pr.outputs.number }}/storybook # The folder that we serve the Storybook from
-            force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-            attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
+          name: storybook
+          path: frontend/storybook-static
+          if-no-files-found: error
+          retention-days: 7 # it is large, and is only needed until it is published
+          overwrite: true # when a failed job is run again, its new report has to replace the old one
 
-      - name: Say where the Storybook is
-        env:
-          ADDRESS: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/prs/${{ steps.pr.outputs.number }}/storybook/
-        run: |
-          echo "The Storybook of this pull request: <${ADDRESS}> (GitHub needs a minute or two to update the site)" >> "${GITHUB_STEP_SUMMARY}"
+  publish:
+    needs: [find-pr, storybook-pr]
+    if: ${{ !cancelled() && needs.find-pr.result == 'success' && needs.storybook-pr.result != 'cancelled' }}
+    permissions:
+      contents: write
+    uses: $/.github/workflows/05-gh-pages-publish.yml
+    with:
+      ARTIFACT: storybook
+      TARGET: prs/${{ needs.find-pr.outputs.number }}/storybook
+      NAME: Storybook of this pull request
+      ABOUT: >-
+        The Storybook shows the React components and pages of the frontend, each in several states, with
+        made-up data and without a backend. Use it to look at a component without starting the whole
+        application, and link to a story when you ask for a code review.
+      BUILD_RESULT: ${{ needs.storybook-pr.result }}

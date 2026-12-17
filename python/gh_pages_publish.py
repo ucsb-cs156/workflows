@@ -23,7 +23,8 @@ There is no rebase and no merge: for a generated report, the last one wins.
 When the folder is missing or empty, nothing is published, and that is not an
 error: a run that has no report (Stryker on a pull request that changes no
 source file, for example) has nothing to publish, and workflow 00 would count a
-skipped job as a failed one.
+skipped job as a failed one.  With --remove-if-empty, the report of an earlier run
+is then taken off the site, for a report that would no longer be true.
 
 The folder comes from a job that ran the code of a pull request, so it is
 treated as data.  A symbolic link in it is refused, because following one could
@@ -74,7 +75,7 @@ class PublishError(Exception):
 @dataclass
 class Result:
     commit: str | None  # None: the branch had exactly this content already
-    files: int
+    files: int  # 0: there was no report, and an older one was to be removed
     rejected: int = 0
 
 
@@ -171,11 +172,17 @@ class Site(Branch):
                 entries[name] = head
         return entries
 
-    def _put(self, tree: str | None, path: list[bytes], blobs: dict, clean: bool) -> str:
-        """A copy of the tree with the files at the given path below it."""
+    def _put(self, tree: str | None, path: list[bytes], blobs: dict, clean: bool) -> str | None:
+        """A copy of the tree with the files at the given path below it, or None
+        if nothing is left: git has no empty folders."""
         entries = self._list(tree)
         if path:
-            entries[path[0]] = _tree(self._put(_subtree(entries, path[0]), path[1:], blobs, clean))
+            old = _subtree(entries, path[0])
+            new = self._put(old, path[1:], blobs, clean)
+            if new:
+                entries[path[0]] = _tree(new)
+            elif old:
+                del entries[path[0]]
         else:
             if clean:
                 entries = {}
@@ -184,16 +191,19 @@ class Site(Branch):
                     entries[name] = _tree(self._put(_subtree(entries, name), [], value, False))
                 else:
                     entries[name] = b"100644 blob " + value.encode()
-        return self._mktree([(head, name) for name, head in entries.items()])
+        return self._mktree([(head, name) for name, head in entries.items()]) if entries else None
 
     def commit_with(self, tip: str | None, path: list[bytes], blobs: dict, clean: bool, message: str) -> str | None:
         """A new commit on top of tip with the files at the path, or None if
-        the branch has exactly these files there already."""
+        the branch has exactly these files there already.  Without files, a clean
+        commit removes the folder."""
         old = self._git("rev-parse", f"{tip}^{{tree}}").stdout.decode().strip() if tip else None
         if clean and not path:
             settings = {name: head for name, head in self._list(old).items() if name in KEEP_AT_ROOT}
             blobs = {**{name: head.split()[2].decode() for name, head in settings.items()}, **blobs}
         new = self._put(old, path, blobs, clean)
+        if new is None and old:
+            new = self._mktree([])  # the folder was all there was on the branch
         if new == old:
             return None
         if old:
@@ -226,24 +236,27 @@ def publish(
     target: str,
     message: str,
     clean: bool = True,
+    remove_if_empty: bool = False,
     attempts: int = 10,
     sleep: Callable[[float], None] = time.sleep,
     wait: Callable[[], float] = lambda: random.uniform(1, 6),
 ) -> Result | None:
-    """Publish the folder; None if there is nothing in it."""
+    """Publish the folder; None if there is nothing in it, and nothing was removed."""
     path = parse_target(target)
+    if remove_if_empty and not (path and clean):
+        raise PublishError("Only a folder of the site can be removed when there is no report, and not together with --keep.")
     folder = os.path.abspath(folder)  # git runs in the folder of the site, not in this one
     files = scan(folder) if os.path.isdir(folder) else {}
-    if not files:
+    if not files and not remove_if_empty:
         return None
     count = len(_paths(files))
-    blobs = site.store(files)
+    blobs = site.store(files) if files else {}
     for attempt in range(1, attempts + 1):
         reason = ""
         try:
             commit = site.commit_with(site.tip(), path, blobs, clean, message)
             if commit is None:
-                return Result(None, count, attempt - 1)
+                return Result(None, count, attempt - 1) if files else None
             pushed, reason = site.push(commit)
             if pushed:
                 return Result(commit, count, attempt - 1)
@@ -287,6 +300,9 @@ HOW_IT_WORKS = """
 """
 
 
+INDEX = "index.html"  # what a web server shows for the address of a folder
+
+
 def site_url(repo: str, target: str = ROOT) -> str:
     owner, name = repo.split("/", 1)
     path = "" if target == ROOT else quote(target) + "/"
@@ -294,12 +310,14 @@ def site_url(repo: str, target: str = ROOT) -> str:
 
 
 def summary(repo: str, branch: str, target: str, result: Result | None, error: str = "",
-            name: str = "", about: str = "", build_result: str = "") -> str:
-    """What happened, for the page of the run."""
+            name: str = "", about: str = "", build_result: str = "", page: str = INDEX, has_page: bool = True) -> str:
+    """What happened, for the page of the run.  has_page is false when the report
+    does not have the page that a reader would open first."""
     name = name or ("the site" if target == ROOT else target)
     live = branch == "gh-pages"  # the tests of this repository publish to other branches
-    where = site_url(repo, target) if live else f"https://github.com/{repo}/tree/{branch}"
+    where = site_url(repo, target) + ("" if page == INDEX else quote(page)) if live else f"https://github.com/{repo}/tree/{branch}"
     red = build_result == "failure"
+    readable = bool(result and result.files and has_page)
     if error:
         lines = [
             f"## ⚠️ Not published: {name}", "",
@@ -308,11 +326,20 @@ def summary(repo: str, branch: str, target: str, result: Result | None, error: s
             f"> {error}", "",
             "Try *Re-run jobs* → *Re-run failed jobs*, at the top right of this page. If it fails again, tell the course staff.",
         ]
-    elif result is None:
+    elif result is None or not result.files:
         lines = [
             f"## Nothing to publish: {name}", "",
-            "This run made no report, so the website was left as it was. That is normal when the change has nothing "
-            "that this workflow looks at.",
+            "This run made nothing to publish, so the website was left as it was." if result is None else
+            "This run made no report. The report of an earlier run was taken off the website, because it no longer "
+            "fits the code.",
+        ]
+        if not red:
+            lines[-1] += " That is normal when the change has nothing that this workflow looks at."
+    elif not has_page:
+        lines = [
+            f"## No report: {name}", "",
+            "This run stopped before it wrote a report, so there is nothing to read. The website's "
+            f"[index page]({site_url(repo)}) shows that too.",
         ]
     else:
         lines = [f"## 📄 {name}", "", f"**Read the report: <{where}>**", ""]
@@ -326,7 +353,7 @@ def summary(repo: str, branch: str, target: str, result: Result | None, error: s
     if red:
         lines += [
             "", "**❌ The job before this one failed, and that is why this run is red.** "
-            + ("The report is published anyway, because it can help you to find out why. " if result else "")
+            + ("The report is published anyway, because it can help you to find out why. " if readable else "")
             + "To see what went wrong, click that job at the left of this page, and open the step with the red cross.",
         ]
     index = f"Its [index page]({site_url(repo)}) has links to the reports of `main` and of every open pull request."
@@ -348,9 +375,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--folder", required=True, help="the folder on this machine")
     parser.add_argument("--target", required=True, help="where it goes on the site, e.g. prs/12/jacoco; . for the whole site")
     parser.add_argument("--keep", action="store_true", help="do not remove files that are only on the branch")
+    parser.add_argument("--remove-if-empty", action="store_true", help="when there is no report, remove the old one")
     parser.add_argument("--attempts", type=int, default=10)
     parser.add_argument("--name", default="", help="what the summary calls the report")
     parser.add_argument("--about", default="", help="a sentence for the summary: what the report shows")
+    parser.add_argument("--page", default=INDEX, help="the page of the report that a reader opens first")
     parser.add_argument("--build-result", default="", help="how the job that made the report ended: success, failure, ...")
     parser.add_argument("--remote-url", help="default: https://github.com/<repo>.git")
     args = parser.parse_args(argv)
@@ -362,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         with tempfile.TemporaryDirectory() as scratch:
             site = Site(remote, args.branch, scratch, os.environ.get("GH_TOKEN"))
             result = publish(site, args.folder, args.target, _commit_message(args.target, dict(os.environ)),
-                             clean=not args.keep, attempts=args.attempts)
+                             clean=not args.keep, remove_if_empty=args.remove_if_empty, attempts=args.attempts)
     except (PublishError, RuntimeError) as error:
         problem = str(error)
 
@@ -371,6 +400,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"::error title=Not published::{problem}")
     elif result is None:
         print(f"::notice title=Nothing to publish::This run has no files for {args.target}; {args.branch} was left as it is.")
+    elif not result.files:
+        print(f"::notice title=No report::This run has no files for {args.target}; the older ones were removed from {args.branch}.")
     elif result.commit is None:
         print(f"{args.target} on {args.branch} has these {result.files} files already ({took}).")
     else:
@@ -381,7 +412,8 @@ def main(argv: list[str] | None = None) -> int:
     if summary_file:
         with open(summary_file, "a", encoding="utf-8") as handle:
             handle.write(summary(args.repo, args.branch, args.target, result, problem,
-                                 args.name, args.about, args.build_result))
+                                 args.name, args.about, args.build_result, args.page,
+                                 args.target == ROOT or os.path.isfile(os.path.join(args.folder, args.page))))
     return 1 if problem else 0
 
 

@@ -6,14 +6,18 @@
 #       GH_TOKEN: ${{ secrets.GH_TOKEN }}
 #     with:
 #       TIMEOUT: 10
+#
+# The first job runs the tests, and can only read the repository.  The second one
+# publishes the report to gh-pages, through 05-gh-pages-publish.yml, which says
+# why these are two jobs (ucsb-cs156/workflows#50).
 
 name: "32-frontend-coverage: Frontend Coverage (vite/vitest)"
 
 on:
   workflow_call:
     secrets:
-      GH_TOKEN:
-        required: true
+      GH_TOKEN: # not used any more; kept so that existing callers keep working
+        required: false
     inputs:
       enable_typescript:
         description: "Run `npx tsc -b` in frontend/ right after `npm ci`, so a type error fails fast before the slower work below. Opt in from repos whose frontend is TypeScript; off by default."
@@ -25,12 +29,10 @@ on:
         type: number
         default: 10
 
-# Needed to publish to the gh-pages branch. A run that Dependabot started has a
-# read-only token unless it is raised here (ucsb-cs156/workflows#139). Do not ask
-# for more than contents: where a wrapper has its own permissions key and does not
-# grant the rest, GitHub would refuse to start this workflow.
+# Do not ask for more than contents, here or in a job: where a wrapper has its own
+# permissions key and does not grant the rest, GitHub would refuse to start this workflow.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -45,18 +47,6 @@ jobs:
         with: 
           fetch-depth: 2
 
-      - name: Get PR number
-        id: get-pr-num
-        run: |
-          echo "GITHUB_EVENT_PATH=${GITHUB_EVENT_PATH}"
-          pr_number=$(jq --raw-output .pull_request.number "$GITHUB_EVENT_PATH")
-          echo "pr_number=${pr_number}" 
-          if [[ "${pr_number}" == "null" ]]; then
-            echo "This is not a PR"
-            pr_number="main"
-          fi
-          echo "pr_number=${pr_number}" >> "$GITHUB_ENV"
-                
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
@@ -159,36 +149,27 @@ jobs:
           } > "${FOLDER}/report-result.json"
           cat "${FOLDER}/report-result.json"
       - name: Upload coverage report to Artifacts
-        if: always() # always upload artifacts, even if tests fail
+        if: ${{ !cancelled() }} # also when tests fail: the folder then holds the result of the run alone
         uses: actions/upload-artifact@v7
         with:
           name: vitest-coverage
-          path: frontend/coverage/*
-     
-      - name: Set path for github pages deploy when there is a PR num
-        if: always() # always upload artifacts, even if tests fail
-        run: |
-          if [ "${{env.pr_number }}" = "main" ]; then
-              prefix=""
-          else
-              prefix="prs/${{ env.pr_number }}/"
-          fi
-          echo "prefix=${prefix}"
-          echo "prefix=${prefix}" >> "$GITHUB_ENV"
-      
-      - name: Deploy 🚀
-        if: always() # publish even if the tests or the report check failed: the folder then holds the result of the run alone
-        env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
-        uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-        with:
-          action: JamesIves/github-pages-deploy-action@v4
-          attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-          attempt_delay: 5000 # ms between attempts
-          with: |
-            branch: gh-pages # The branch the action should deploy to.
-            folder: frontend/coverage # The folder where the javadoc files are located
-            clean: true # Automatically remove deleted files from the deploy branch
-            target-folder: ${{env.prefix}}coverage # The folder that we serve our javadoc files from
-            force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-            attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
+          path: frontend/coverage
+          if-no-files-found: warn
+          overwrite: true # when a failed job is run again, its new report has to replace the old one
+
+  publish:
+    needs: [build]
+    # Also when the first job failed (e.g. too little coverage): the report helps then too.
+    if: ${{ !cancelled() && needs.build.result != 'cancelled' }}
+    permissions:
+      contents: write
+    uses: $/.github/workflows/05-gh-pages-publish.yml
+    with:
+      ARTIFACT: vitest-coverage
+      TARGET: ${{ github.event.pull_request.number && format('prs/{0}/coverage', github.event.pull_request.number) || 'coverage' }}
+      NAME: Frontend test coverage (Vitest)
+      ABOUT: >-
+        Coverage shows which lines of the JavaScript and TypeScript code in `frontend/src` the tests run,
+        and which they never reach. Open a file in the report: lines marked in red are not run by any test.
+        The tests have to pass, and the coverage has to reach the minimum in the Vitest configuration.
+      BUILD_RESULT: ${{ needs.build.result }}

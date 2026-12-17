@@ -16,8 +16,6 @@
 #     cancel-in-progress: true
 #   permissions:
 #     contents: write # publish the report to gh-pages
-#     pages: write
-#     id-token: write
 #   jobs:
 #     accessibility:
 #       uses: ucsb-cs156/workflows/.github/workflows/38-frontend-accessibility.yml@main
@@ -58,6 +56,10 @@ name: "38-frontend-accessibility: WCAG 2.1 AA check of the Storybook"
 #
 # The scan is accessibility/scan.sh in this repo, which also says how it decides
 # (tests: accessibility/test, run by 129-test-accessibility-scan.yml).
+#
+# The first job makes the report, and can only read the repository.  The second one
+# publishes it to gh-pages, through 05-gh-pages-publish.yml, which says
+# why these are two jobs (ucsb-cs156/workflows#50).
 
 on:
   workflow_call:
@@ -79,9 +81,7 @@ on:
         default: 30
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 jobs:
   accessibility:
@@ -105,20 +105,6 @@ jobs:
           sparse-checkout: |
             accessibility
             python
-
-      - name: Get PR number and gh-pages prefix
-        # Same convention as workflow 32: reports for pushes to main go to
-        # the top level of the gh-pages site, reports for PRs go under prs/<N>/.
-        id: target
-        run: |
-          pr_number=$(jq --raw-output .pull_request.number "$GITHUB_EVENT_PATH")
-          if [ "${pr_number}" = "null" ] || [ -z "${pr_number}" ]; then
-            prefix=""
-          else
-            prefix="prs/${pr_number}/"
-          fi
-          echo "prefix=${prefix}"
-          echo "prefix=${prefix}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -187,26 +173,30 @@ jobs:
           cat "${FOLDER}/report-result.json"
 
       - name: Upload HTML report to artifacts
-        if: always()
+        # Also when min_passing made the scan fail; the report is most useful
+        # precisely then.
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: accessibility
           path: accessibility-report
-          overwrite: true
+          overwrite: true # when a failed job is run again, its new report has to replace the old one
 
-      - name: Deploy HTML report to gh-pages 🚀
-        # Publish even when min_passing made the scan fail; the report is most
-        # useful precisely then.
-        if: ${{ always() && inputs.PUBLISH_TO_GH_PAGES }}
-        uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-        with:
-          action: JamesIves/github-pages-deploy-action@v4
-          attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-          attempt_delay: 5000 # ms between attempts
-          with: |
-            branch: gh-pages # The branch the action should deploy to.
-            folder: accessibility-report # The folder where the HTML report was written
-            clean: true # Automatically remove deleted files from the deploy branch
-            target-folder: ${{ steps.target.outputs.prefix }}accessibility # The folder that we serve the report from
-            force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-            attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
+  publish:
+    needs: [accessibility]
+    if: ${{ !cancelled() && needs.accessibility.result != 'cancelled' }}
+    permissions:
+      contents: write
+    uses: $/.github/workflows/05-gh-pages-publish.yml
+    with:
+      # With PUBLISH_TO_GH_PAGES: false, there is no artifact with this name, so that nothing is
+      # published.  This job is not skipped instead, because 00 counts a skipped check as failed.
+      ARTIFACT: ${{ inputs.PUBLISH_TO_GH_PAGES && 'accessibility' || 'not-published' }}
+      TARGET: ${{ github.event.pull_request.number && format('prs/{0}/accessibility', github.event.pull_request.number) || 'accessibility' }}
+      NAME: Accessibility of the Storybook (WCAG 2.1 AA)
+      ABOUT: >-
+        Everybody should be able to use the application, also people who use a screen reader or only a
+        keyboard, or who cannot tell some colors apart. This report checks every story against the rules
+        of WCAG 2.1, Levels A and AA, which the University of California asks for, and says which rule a
+        story breaks and where. A clean report is not proof: a computer finds only some of the problems.
+      BUILD_RESULT: ${{ needs.accessibility.result }}

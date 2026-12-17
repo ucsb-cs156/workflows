@@ -1,8 +1,8 @@
 # Publishes one report to a project's GitHub Pages site (the branch gh-pages).
 #
 # The other workflows that make reports call this one as their last job, and do
-# not write to gh-pages themselves (ucsb-cs156/workflows#50).  So far 12, 13, 14, 56
-# and 58 do; the others follow.  Project repos do not call it.
+# not write to gh-pages themselves (ucsb-cs156/workflows#50).  12, 13, 14, 32, 33, 34,
+# 37, 38, 52, 53, 54, 55, 56 and 58 do; 01 and 04 follow.  Project repos do not call it.
 #
 # What this is for:
 #
@@ -49,7 +49,8 @@
 #
 # When the run has no such artifact, nothing is published and the job is still
 # green.  Do not skip the job instead: 00-all-checks-pass.yml counts a skipped
-# check as a failed one.
+# check as a failed one.  What is on the site stays there, unless REMOVE_IF_EMPTY
+# is true.
 
 name: "05-gh-pages-publish: Publish a report to the GitHub Pages site"
 
@@ -69,6 +70,16 @@ on:
         required: false
         type: boolean
         default: true
+      REMOVE_IF_EMPTY:
+        description: When this run has no report, remove the one that an earlier run left in that folder.
+        required: false
+        type: boolean
+        default: false
+      PAGE:
+        description: The page of the report that a reader opens first; the summary links to it.
+        required: false
+        type: string
+        default: index.html
       NAME:
         description: What the summary of the run calls the report.
         required: true
@@ -135,9 +146,12 @@ jobs:
           BUILD_RESULT: ${{ inputs.BUILD_RESULT }}
           BRANCH: ${{ inputs.BRANCH }}
           CLEAN: ${{ inputs.CLEAN }}
+          REMOVE_IF_EMPTY: ${{ inputs.REMOVE_IF_EMPTY }}
+          PAGE: ${{ inputs.PAGE }}
         run: |
-          keep=()
-          if [ "${CLEAN}" != true ]; then keep=(--keep); fi
+          options=()
+          if [ "${CLEAN}" != true ]; then options+=(--keep); fi
+          if [ "${REMOVE_IF_EMPTY}" = true ]; then options+=(--remove-if-empty); fi
           python3 workflows/python/gh_pages_publish.py --repo "${GITHUB_REPOSITORY}" --branch "${BRANCH}" \
-            --folder report --target "${TARGET}" "${keep[@]}" \
+            --folder report --target "${TARGET}" --page "${PAGE}" "${options[@]}" \
             --name "${NAME}" --about "${ABOUT}" --build-result "${BUILD_RESULT}"
