@@ -623,15 +623,24 @@ jobs:
         npm ci
         mkdir -p history
 
-    - name: Download artifact
-      id: download-artifact
+    # The results that workflow 34 saved after its newest finished run on main, so that
+    # Stryker only tests what has changed since.  Without them it tests everything, which
+    # takes longer than any time limit in some repos.  The file of an earlier rebuild was no
+    # help there: a rebuild that runs out of time does not save one.  "completed" means any
+    # finished run, also one that failed; see the same step in
+    # 34-frontend-main-mutation-testing.yml.  The job for each PR, below, starts from
+    # these results too.
+    - name: Get the results that workflow 34 saved for main
+      continue-on-error: true # then Stryker tests everything
       uses: dawidd6/action-download-artifact@v28
       with:
-        workflow: 02-gh-pages-rebuild.yml
+        workflow: 34-frontend-main-mutation-testing.yml
         github_token: ${{secrets.GITHUB_TOKEN}}
         branch: main
-        name: f-stryker-incremental-main.json
-        path:  frontend/history
+        name: stryker-incremental-main.json
+        path: frontend/history
+        workflow_conclusion: completed
+        search_artifacts: true
         check_artifacts: true
         if_no_artifact_found: warn
 
@@ -705,14 +714,6 @@ jobs:
           echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
         } > "${folder}/report-result.json"
         cat "${folder}/report-result.json"
-
-    - name: Upload stryker incremental file to Artifacts
-      uses: actions/upload-artifact@v7
-      with:
-        name: f-stryker-incremental-main.json
-        path: frontend/history
-        overwrite: true
-
 
     - name: Upload report to Artifacts
       if: always() # always upload artifacts, even if tests fail
@@ -1437,17 +1438,22 @@ jobs:
     - run: npm ci
       working-directory: ./frontend
 
-    - name: Download artifact
-      id: download-artifact
+    # As in build-stryker-main above.  The results for main fit a pull request too:
+    # Stryker compares the files, and tests again what the pull request changes.
+    - name: Get the results that workflow 34 saved for main
+      continue-on-error: true # then Stryker tests everything
       uses: dawidd6/action-download-artifact@v28
       with:
-        workflow: 02-gh-pages-rebuild.yml
+        workflow: 34-frontend-main-mutation-testing.yml
         github_token: ${{secrets.GITHUB_TOKEN}}
         branch: main
-        name: stryker-incremental-${{ matrix.value.number }}.json
+        name: stryker-incremental-main.json
         path: ${{ env.history_destination }}
+        workflow_conclusion: completed
+        search_artifacts: true
         check_artifacts: true
         if_no_artifact_found: warn
+
     # The scripts for the steps below: one that lets Stryker test again the
     # survivors that no test covers (ucsb-cs156/workflows#110), and one that
     # reads the report's score (ucsb-cs156/workflows#96).  If this fails,
@@ -1470,14 +1476,14 @@ jobs:
       working-directory: ./frontend
       run: |
         script=../.ucsb-cs156-workflows/python/stryker_retest_static_survivors.py
-        if [ -f "${script}" ]; then python3 "${script}" history/stryker-incremental-${{ matrix.value.number }}.json; fi
+        if [ -f "${script}" ]; then python3 "${script}" history/stryker-incremental-main.json; fi
 
     - name: Stryker (main, incremental)
       id: stryker
       working-directory: ./frontend
       continue-on-error: true
       run: |
-        npx stryker run --incremental --incrementalFile history/stryker-incremental-${{ matrix.value.number }}.json
+        npx stryker run --incremental --incrementalFile history/stryker-incremental-main.json
 
     # For the index page of the site, which marks the Stryker link with a check
     # or a cross (ucsb-cs156/workflows#77).  The file goes into the report's
@@ -1514,12 +1520,6 @@ jobs:
           echo "{\"result\": \"${result}\", \"report_written\": ${written}, \"score\": ${score:-null}, \"commit\": \"${commit}\", \"run\": \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
         } > "${folder}/report-result.json"
         cat "${folder}/report-result.json"
-    - name: Upload stryker incremental file to Artifacts
-      uses: actions/upload-artifact@v7
-      with:
-        name: stryker-incremental-${{ matrix.value.number }}.json
-        path: ${{ env.history_destination }}
-        overwrite: true
 
     - name: Upload to artifacts
       uses: actions/upload-artifact@v7
