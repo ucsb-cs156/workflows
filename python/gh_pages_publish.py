@@ -3,8 +3,7 @@
 Publish a folder to a gh-pages branch, in one commit, without checking it out.
 
 Workflow 05 (05-gh-pages-publish.yml) runs this script.  It is meant to be the
-only thing in this repository that writes reports to gh-pages
-(ucsb-cs156/workflows#50).
+only thing in this repository that writes to gh-pages (ucsb-cs156/workflows#50).
 
 What it does:
 
@@ -12,8 +11,9 @@ What it does:
      gh-pages branch of a project can have tens of thousands of files, and none
      of them is needed to add a report next to them;
   2. writes a new tree, in which the target folder is the given folder.  With
-     --keep, files that are only on the branch stay there;
-  3. checks that nothing outside the target folder is different;
+     --keep, files that are only on the branch stay there.  With --remove, the
+     report folders of closed pull requests that it names go;
+  3. checks that nothing else is different;
   4. pushes one commit on top of the tip.  The push is never forced.  If another
      publisher got there first, it starts over from the new tip, after a short
      random wait.
@@ -52,7 +52,7 @@ from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import quote
 
-from gh_pages_prune import Branch, _why
+from gh_pages_prune import KNOWN_LEFTOVERS, Branch
 
 ROOT = "."  # the target that means the whole site
 
@@ -68,6 +68,11 @@ HOPELESS = re.compile(
 )
 
 
+# What --remove may name: the reports of one pull request, or a known mistake of
+# old workflows.  Nothing else can be taken off the site with it.
+REMOVABLE = re.compile(rf"prs/(?:[0-9]+|{'|'.join(KNOWN_LEFTOVERS)})")
+
+
 class PublishError(Exception):
     """Nothing was published, and somebody should know why."""
 
@@ -77,6 +82,7 @@ class Result:
     commit: str | None  # None: the branch had exactly this content already
     files: int  # 0: there was no report, and an older one was to be removed
     rejected: int = 0
+    removed: tuple[str, ...] = ()  # folders of closed pull requests, such as prs/12
 
 
 # --- what is published, and where ---------------------------------------------
@@ -95,6 +101,16 @@ def parse_target(text: str) -> list[bytes]:
         if part in ("", ".", "..") or part.lower() == ".git" or re.search(r"[\x00-\x1f\\]", part):
             raise PublishError(f"'{text}' is not a folder of the site. Use a path like prs/12/jacoco, or . for the whole site.")
     return [part.encode() for part in parts]
+
+
+def parse_remove(text: str) -> list[str]:
+    """The folders in the text, which has spaces between them.  They are folders of
+    closed pull requests, as gh_pages_prune.py lists them."""
+    folders = text.split()
+    for folder in folders:
+        if not REMOVABLE.fullmatch(folder):
+            raise PublishError(f"'{folder}' is not the folder of a pull request, such as prs/12, so it cannot be removed.")
+    return folders
 
 
 def scan(folder: str) -> dict:
@@ -137,21 +153,16 @@ def _with_blobs(files: dict, blobs: dict[bytes, str]) -> dict:
 class Site(Branch):
     """The branch that the site is served from."""
 
-    def tip(self) -> str | None:
-        """Fetch and return the newest commit, or None if there is no such branch."""
-        try:
-            return self.fetch()
-        except RuntimeError as error:
-            if "couldn't find remote ref" in str(error):
-                return None
-            raise
-
     def push(self, commit: str) -> tuple[bool, str]:
         """Push the commit as the new tip, never forced.  Not a "thin" push: for
         that, git would first download the old version of every file that is
         replaced, only to send a smaller difference."""
         result = self._git("push", "--quiet", "--no-thin", "origin", f"{commit}:refs/heads/{self.branch}", check=False)
         return result.returncode == 0, result.stderr.decode(errors="replace").strip()
+
+    def _mktree(self, entries: list[tuple[bytes, bytes]]) -> str:
+        data = b"".join(head + b"\t" + name + b"\0" for head, name in entries)
+        return self._git("mktree", "-z", "--missing", stdin=data).stdout.decode().strip()
 
     def store(self, files: dict) -> dict:
         """Add the files to the repository; the same dictionaries, with blobs for paths."""
@@ -193,31 +204,48 @@ class Site(Branch):
                     entries[name] = b"100644 blob " + value.encode()
         return self._mktree([(head, name) for name, head in entries.items()]) if entries else None
 
-    def commit_with(self, tip: str | None, path: list[bytes], blobs: dict, clean: bool, message: str) -> str | None:
-        """A new commit on top of tip with the files at the path, or None if
-        the branch has exactly these files there already.  Without files, a clean
-        commit removes the folder."""
+    def commit_with(self, tip: str | None, path: list[bytes], blobs: dict, clean: bool, message: str,
+                    remove: list[str] | tuple[str, ...] = ()) -> str | None:
+        """A new commit on top of tip with the files at the path, and without the
+        folders to remove, or None if the branch is like that already.  Without
+        files, a clean commit removes the folder at the path."""
         old = self._git("rev-parse", f"{tip}^{{tree}}").stdout.decode().strip() if tip else None
         if clean and not path:
             settings = {name: head for name, head in self._list(old).items() if name in KEEP_AT_ROOT}
             blobs = {**{name: head.split()[2].decode() for name, head in settings.items()}, **blobs}
-        new = self._put(old, path, blobs, clean)
+        new = old
+        for folder in remove:
+            new = self._put(new, folder.encode().split(b"/"), {}, True)
+        new = self._put(new, path, blobs, clean)
         if new is None and old:
             new = self._mktree([])  # the folder was all there was on the branch
         if new == old:
             return None
         if old:
-            self._check_only_changes(old, new, path)
+            self._check_only_changes(old, new, path, clean, remove)
         parent = ["-p", tip] if tip else []
         return self._git("commit-tree", new, *parent, "-m", message).stdout.decode().strip()
 
-    def _check_only_changes(self, old: str, new: str, path: list[bytes]) -> None:
-        target = b"/".join(path)
-        changed = self._git("diff-tree", "-r", "-z", "--no-renames", "--name-only", old, new).stdout.split(b"\0")
+    def _check_only_changes(self, old: str, new: str, path: list[bytes], clean: bool, remove: list[str] | tuple[str, ...]) -> None:
+        """Stop before the push if anything else has changed than what was asked for.
+        When the target is the whole site, any file can change, but with --keep no
+        other file may be gone than those in the folders to remove."""
+        if clean and not path:
+            return
+        target = b"/".join(path) + b"/"
+        going = tuple(folder.encode() + b"/" for folder in remove)
+        kind = [] if path else ["--diff-filter=D"]
+        changed = self._git("diff-tree", "-r", "-z", "--no-renames", "--name-only", *kind, old, new).stdout.split(b"\0")
         for name in filter(None, changed):
-            # A file that stood where the target's folder has to be is replaced by it.
-            if target and not name.startswith(target + b"/") and not (target + b"/").startswith(name + b"/"):
-                raise PublishError(f"This would change {name!r}, which is outside of {target!r}. Nothing was published.")
+            if name.startswith(going):
+                continue
+            # A file that stood where a folder has to be is replaced by it.
+            if path and (name.startswith(target) or target.startswith(name + b"/")):
+                continue
+            if not path and self._git("cat-file", "-e", f"{new}:{os.fsdecode(name)}", check=False).returncode == 0:
+                continue
+            where = f"outside of {target[:-1]!r}" if path else "not part of what is published"
+            raise PublishError(f"This would change {name!r}, which is {where}. Nothing was published.")
 
 
 def _tree(oid: str) -> bytes:
@@ -237,11 +265,13 @@ def publish(
     message: str,
     clean: bool = True,
     remove_if_empty: bool = False,
+    remove: list[str] | tuple[str, ...] = (),
     attempts: int = 10,
     sleep: Callable[[float], None] = time.sleep,
     wait: Callable[[], float] = lambda: random.uniform(1, 6),
 ) -> Result | None:
-    """Publish the folder; None if there is nothing in it, and nothing was removed."""
+    """Publish the folder; None if there is nothing in it, and nothing was removed.
+    The folders to remove go in the same commit; without one, they stay for the next run."""
     path = parse_target(target)
     if remove_if_empty and not (path and clean):
         raise PublishError("Only a folder of the site can be removed when there is no report, and not together with --keep.")
@@ -254,12 +284,15 @@ def publish(
     for attempt in range(1, attempts + 1):
         reason = ""
         try:
-            commit = site.commit_with(site.tip(), path, blobs, clean, message)
+            tip = site.tip()
+            there = {f"prs/{name}" for name in site.folders(tip)} if tip and remove else set()
+            going = tuple(folder for folder in remove if folder in there)
+            commit = site.commit_with(tip, path, blobs, clean, message, going)
             if commit is None:
                 return Result(None, count, attempt - 1) if files else None
             pushed, reason = site.push(commit)
             if pushed:
-                return Result(commit, count, attempt - 1)
+                return Result(commit, count, attempt - 1, going)
         except RuntimeError as error:  # git failed, for example because GitHub did not answer
             reason = str(error)
         if HOPELESS.search(reason):
@@ -270,6 +303,15 @@ def publish(
     raise PublishError(f"None of the {attempts} attempts worked. Nothing was published.")
 
 
+def _why(stderr: str) -> str:
+    """The line of git's output that says why it failed."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    for line in lines:
+        if "rejected" in line or line.startswith(("error:", "fatal:")):
+            return line
+    return lines[-1] if lines else "no reason given"
+
+
 # --- the summary ----------------------------------------------------------------
 #
 # GitHub shows it on the page of the run, under the jobs.  Its readers are
@@ -278,21 +320,21 @@ def publish(
 
 HOW_IT_WORKS = """
 <details>
-<summary><b>New here? How this report got onto the website, and how the workflows fit together</b></summary>
+<summary><b>New here? How this got onto the website, and how the workflows fit together</b></summary>
 
 ```text
- a push, or a       one workflow for       report saved as        branch            website
+ a push, or a       one workflow for       result saved as        branch            website
  pull request  -->  each task         -->  an "artifact"     -->  gh-pages     -->  (GitHub Pages)
                     (all at once)          (the first job)        (this job)
 ```
 
 1. **Something changed.** GitHub looks in the folder `.github/workflows` and starts each workflow whose `on:` part matches, for example a push that changes files in `src`. Each workflow has one task, and they run at the same time, each on a computer of its own.
-2. **The first job did the work**, and saved the report as an *artifact*: files that GitHub keeps with the run, so that another job can use them.
-3. **This job published the report.** It added the files to the branch `gh-pages`, which holds the project's website and not its source code.
+2. **The first job did the work**, and saved the result as an *artifact*: files that GitHub keeps with the run, so that another job can use them.
+3. **This job published it.** It added the files to the branch `gh-pages`, which holds the project's website and not its source code.
 4. **GitHub Pages turns that branch into a website.** {index}
 5. **On a pull request, `00 - All Checks Pass` comes last.** It waits for all the other checks, and is green only when all of them are.
 
-**Why two jobs, and not one?** The first job runs the code of the pull request, and of every package that the project uses. If one of those packages were malicious, it could do anything that the job is allowed to do. So the first job is only allowed to *read* the repository. This job is allowed to write to it, but runs none of that code. This is called the *principle of least privilege*.
+**Why two jobs, and not one?** In most workflows, the first job runs the code of the pull request, and of every package that the project uses. If one of those packages were malicious, it could do anything that the job is allowed to do. So that job is only allowed to *read* the repository. This job is allowed to write to it, but runs none of that code. This is called the *principle of least privilege*.
 
 **Why does this job sometimes wait?** Many workflows finish at about the same time, and all of them write to the one branch `gh-pages`. They take turns, so that they don't get in each other's way.
 
@@ -342,12 +384,17 @@ def summary(repo: str, branch: str, target: str, result: Result | None, error: s
             f"[index page]({site_url(repo)}) shows that too.",
         ]
     else:
-        lines = [f"## 📄 {name}", "", f"**Read the report: <{where}>**", ""]
+        whole = target == ROOT
+        lines = [f"## {'🌐' if whole else '📄'} {name}", "", f"**{'Open the website' if whole else 'Read the report'}: <{where}>**", ""]
         if result.commit is None:
-            lines.append("The report is the same as the one that was there already, so nothing had to be changed.")
+            lines.append(f"The {'website' if whole else 'report'} is the same as the one that was there already, "
+                         "so nothing had to be changed.")
         else:
             lines.append(f"{result.files} files were published, in [this commit](https://github.com/{repo}/commit/{result.commit}). "
                          "It can take a minute or two until the website shows them.")
+        if result.removed:
+            lines += ["", "The same commit took the reports of closed pull requests off the website: "
+                      + ", ".join(f"`{folder}`" for folder in result.removed) + "."]
         if about:
             lines += ["", about]
     if red:
@@ -360,9 +407,11 @@ def summary(repo: str, branch: str, target: str, result: Result | None, error: s
     return "\n".join(lines) + "\n" + HOW_IT_WORKS.replace("{index}", index)
 
 
-def _commit_message(target: str, environ: dict) -> str:
+def _commit_message(target: str, environ: dict, remove: list[str] | tuple[str, ...] = ()) -> str:
     what = "the site" if target == ROOT else target
     lines = [f"Publish {what}"]
+    if remove:
+        lines += ["", f"Removes the reports of closed pull requests: {', '.join(remove)}"]
     if environ.get("GITHUB_RUN_ID"):
         lines += ["", f"Run: {environ['GITHUB_SERVER_URL']}/{environ['GITHUB_REPOSITORY']}/actions/runs/{environ['GITHUB_RUN_ID']}"]
     return "\n".join(lines) + "\n"
@@ -376,6 +425,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--target", required=True, help="where it goes on the site, e.g. prs/12/jacoco; . for the whole site")
     parser.add_argument("--keep", action="store_true", help="do not remove files that are only on the branch")
     parser.add_argument("--remove-if-empty", action="store_true", help="when there is no report, remove the old one")
+    parser.add_argument("--remove", default="", help="folders of closed pull requests to take off the site in the same "
+                        "commit, with spaces between them, e.g. 'prs/12 prs/13'")
     parser.add_argument("--attempts", type=int, default=10)
     parser.add_argument("--name", default="", help="what the summary calls the report")
     parser.add_argument("--about", default="", help="a sentence for the summary: what the report shows")
@@ -390,8 +441,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with tempfile.TemporaryDirectory() as scratch:
             site = Site(remote, args.branch, scratch, os.environ.get("GH_TOKEN"))
-            result = publish(site, args.folder, args.target, _commit_message(args.target, dict(os.environ)),
-                             clean=not args.keep, remove_if_empty=args.remove_if_empty, attempts=args.attempts)
+            remove = parse_remove(args.remove)
+            result = publish(site, args.folder, args.target, _commit_message(args.target, dict(os.environ), remove),
+                             clean=not args.keep, remove_if_empty=args.remove_if_empty, remove=remove, attempts=args.attempts)
     except (PublishError, RuntimeError) as error:
         problem = str(error)
 
@@ -407,6 +459,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"Published {result.files} files to {args.target} on {args.branch} in commit {result.commit} "
               f"({took}, {result.rejected} attempt(s) had to be repeated).")
+        if result.removed:
+            print(f"Removed in the same commit: {' '.join(result.removed)}")
 
     summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_file:

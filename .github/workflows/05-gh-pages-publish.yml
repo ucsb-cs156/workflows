@@ -1,8 +1,9 @@
-# Publishes one report to a project's GitHub Pages site (the branch gh-pages).
+# Publishes to a project's GitHub Pages site (the branch gh-pages): one report, the
+# index page, or the whole site.
 #
-# The other workflows that make reports call this one as their last job, and do
-# not write to gh-pages themselves (ucsb-cs156/workflows#50).  12, 13, 14, 32, 33, 34,
-# 37, 38, 52, 53, 54, 55, 56 and 58 do; 01 and 04 follow.  Project repos do not call it.
+# This is the only workflow here that writes to gh-pages.  The others call it as their
+# last job (ucsb-cs156/workflows#50): 01, 04, 12, 13, 14, 32, 33, 34, 37, 38, 52, 53, 54,
+# 55, 56 and 58.  Project repos do not call it.
 #
 # What this is for:
 #
@@ -75,6 +76,11 @@ on:
         required: false
         type: boolean
         default: false
+      REMOVE:
+        description: Folders of closed pull requests to take off the site in the same commit, with spaces between them, such as prs/12 prs/13. Workflow 01 finds them.
+        required: false
+        type: string
+        default: ''
       PAGE:
         description: The page of the report that a reader opens first; the summary links to it.
         required: false
@@ -95,7 +101,7 @@ on:
         type: string
         default: ''
       BRANCH:
-        description: Branch to publish to. Only the test workflow (122) sets this.
+        description: Branch to publish to. Only the test workflows (122 and 123) set this.
         required: false
         type: string
         default: gh-pages
@@ -148,10 +154,11 @@ jobs:
           CLEAN: ${{ inputs.CLEAN }}
           REMOVE_IF_EMPTY: ${{ inputs.REMOVE_IF_EMPTY }}
           PAGE: ${{ inputs.PAGE }}
+          REMOVE: ${{ inputs.REMOVE }}
         run: |
           options=()
           if [ "${CLEAN}" != true ]; then options+=(--keep); fi
           if [ "${REMOVE_IF_EMPTY}" = true ]; then options+=(--remove-if-empty); fi
           python3 workflows/python/gh_pages_publish.py --repo "${GITHUB_REPOSITORY}" --branch "${BRANCH}" \
-            --folder report --target "${TARGET}" --page "${PAGE}" "${options[@]}" \
+            --folder report --target "${TARGET}" --page "${PAGE}" --remove "${REMOVE}" "${options[@]}" \
             --name "${NAME}" --about "${ABOUT}" --build-result "${BUILD_RESULT}"

@@ -60,6 +60,17 @@ class TargetTests(unittest.TestCase):
                 gpp.parse_target(text)
 
 
+class RemoveListTests(unittest.TestCase):
+    def test_folders_of_pull_requests_and_the_known_leftovers(self):
+        self.assertEqual(gpp.parse_remove("prs/12 prs/7\nprs/javadoc prs/null "), ["prs/12", "prs/7", "prs/javadoc", "prs/null"])
+        self.assertEqual(gpp.parse_remove(""), [])
+
+    def test_nothing_else_can_be_removed_with_it(self):
+        for text in (".", "prs", "prs/", "jacoco", "prs/notes", "prs/12/jacoco", "prs/../jacoco", "/prs/12", "prs/12a", "prs/12 index.md"):
+            with self.subTest(text), self.assertRaises(gpp.PublishError):
+                gpp.parse_remove(text)
+
+
 class SiteCase(unittest.TestCase):
     FILES = {
         "index.md": "the index page",
@@ -233,6 +244,86 @@ class PublishTests(SiteCase):
         self.assertEqual(listed.count("blob"), 1)  # only the one that was published
 
 
+class RemoveTests(SiteCase):
+    """Workflow 01 publishes the index page, and takes the reports of closed pull
+    requests off the site in the same commit."""
+
+    PAGE = {"index.md": "a new index page"}
+
+    def kept(self, *gone):
+        return {**{name: text for name, text in self.FILES.items() if not name.startswith(gone)}, **self.PAGE}
+
+    def test_the_folders_go_in_the_same_commit_and_nothing_else_does(self):
+        result = self.publish(".", self.PAGE, clean=False, remove=["prs/7"])
+        self.assertEqual(result.removed, ("prs/7",))
+        self.assertEqual(self.remote_files(), self.kept("prs/7/"))
+        self.assertEqual(self.commits(), 2)
+
+    def test_without_the_last_folder_prs_itself_is_gone(self):
+        self.publish(".", self.PAGE, clean=False, remove=["prs/7", "prs/8"])
+        self.assertEqual(self.remote_files(), self.kept("prs/"))
+        self.assertNotIn("prs", git(self.remote, "ls-tree", "--name-only", "gh-pages").splitlines())
+
+    def test_a_folder_that_is_not_there_is_not_an_error(self):
+        result = self.publish(".", self.PAGE, clean=False, remove=["prs/7", "prs/99", "prs/null"])
+        self.assertEqual(result.removed, ("prs/7",))
+        self.assertEqual(self.remote_files(), self.kept("prs/7/"))
+
+    def test_a_branch_that_does_not_exist_yet(self):
+        result = self.publish(".", self.PAGE, site=self.site(branch="new-pages"), clean=False, remove=["prs/7"])
+        self.assertEqual(result.removed, ())
+        self.assertEqual(self.remote_files("new-pages"), self.PAGE)
+
+    def test_the_folders_go_even_if_the_page_is_the_same(self):
+        result = self.publish(".", {"index.md": self.FILES["index.md"]}, clean=False, remove=["prs/8"])
+        self.assertIsNotNone(result.commit)
+        self.assertEqual(self.remote_files(), {name: text for name, text in self.FILES.items() if not name.startswith("prs/8/")})
+
+    def test_without_anything_to_publish_they_stay_for_the_next_run(self):
+        self.assertIsNone(self.publish(".", clean=False, remove=["prs/7"]))
+        self.assertEqual(self.remote_files(), self.FILES)
+
+    def test_a_report_published_to_such_a_folder_stays(self):
+        self.publish("prs/7/stryker", {"index.html": "new"}, remove=["prs/7"])
+        self.assertEqual(self.remote_files(), {
+            **{name: text for name, text in self.FILES.items() if not name.startswith("prs/7/")}, "prs/7/stryker/index.html": "new"})
+
+    def test_a_rejected_push_starts_over_and_loses_nothing(self):
+        case = self
+
+        class Racing(gpp.Site):
+            raced = False
+
+            def push(self, commit):
+                if not self.raced:
+                    self.raced = True
+                    case.another_publisher_pushes()
+                return super().push(commit)
+
+        result = self.publish(".", self.PAGE, site=self.site(Racing), clean=False, remove=["prs/8"])
+        self.assertEqual(result.rejected, 1)
+        self.assertEqual(self.remote_files(), {**self.kept("prs/8/"), "coverage/index.html": "published by another workflow"})
+        self.assertEqual(self.commits(), 3)
+
+    def test_a_folder_that_someone_else_removed_meanwhile_is_not_an_error(self):
+        case = self
+
+        class Racing(gpp.Site):
+            raced = False
+
+            def push(self, commit):
+                if not self.raced:
+                    self.raced = True
+                    git(case.work, "rm", "--quiet", "-r", "prs/8")
+                    git(case.work, "commit", "--quiet", "-m", "someone else removed it")
+                    git(case.work, "push", "--quiet", "origin", "gh-pages")
+                return super().push(commit)
+
+        result = self.publish(".", self.PAGE, site=self.site(Racing), clean=False, remove=["prs/8"])
+        self.assertEqual((result.rejected, result.removed), (1, ()))
+        self.assertEqual(self.remote_files(), self.kept("prs/8/"))
+
+
 class UntrustedReportTests(SiteCase):
     """The report comes from a job that ran the code of a pull request."""
 
@@ -376,6 +467,19 @@ class SafetyTests(SiteCase):
             self.publish("prs/8/jacoco", {"index.html": "new"}, site=self.site(Broken))
         self.assertEqual(self.remote_files(), self.FILES)
 
+    def test_a_file_that_would_be_lost_from_the_site_is_caught_too(self):
+        class Broken(gpp.Site):
+            def _list(self, tree):
+                return {name: head for name, head in super()._list(tree).items() if name != b"8"}
+
+        with self.assertRaisesRegex(gpp.PublishError, "prs/8"):
+            self.publish(".", {"index.md": "new"}, site=self.site(Broken), clean=False, remove=["prs/7"])
+        self.assertEqual(self.remote_files(), self.FILES)
+
+    def test_a_folder_may_take_the_place_of_a_file_of_the_site(self):
+        self.publish(".", {"index.md/page.html": "new"}, clean=False)
+        self.assertIn("index.md/page.html", self.remote_files())
+
 
 class SummaryTests(unittest.TestCase):
     def summary(self, result=gpp.Result("abc123", 57), target="prs/943/jacoco", branch="gh-pages", **kwargs):
@@ -409,6 +513,16 @@ class SummaryTests(unittest.TestCase):
         text = self.summary(result=gpp.Result("abc123", 0)).split("<details>")[0]
         self.assertIn("taken off the website", text)
         self.assertNotIn("Read the report", text)
+
+    def test_the_website_is_not_called_a_report(self):
+        text = self.summary(target=".").split("<details>")[0]
+        self.assertIn("**Open the website: <https://ucsb-cs156.github.io/proj-frontiers/>**", text)
+        self.assertNotIn("report", text)
+        self.assertNotIn("closed pull requests", text)
+
+    def test_removed_folders_are_named(self):
+        text = self.summary(result=gpp.Result("abc123", 9, 0, ("prs/12", "prs/13")), target=".")
+        self.assertIn("took the reports of closed pull requests off the website: `prs/12`, `prs/13`.", text)
 
     def test_a_report_with_another_first_page(self):
         text = self.summary(target="prs/943/stryker", page="mutation.html")
@@ -480,6 +594,23 @@ class MainTests(SiteCase):
         write(self.report, {"mutation.html": "the report"})
         self.run_main("--target", "prs/7/stryker", "--page", "mutation.html")
         self.assertIn("/r/prs/7/stryker/mutation.html>", self.summary_file.read_text())
+
+    def test_the_index_page_and_folders_to_remove(self):
+        write(self.report, {"index.md": "a new index page"})
+        code, out = self.run_main("--target", ".", "--keep", "--remove", "prs/7 prs/99")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Removed in the same commit: prs/7\n", out)
+        self.assertNotIn("prs/7/jacoco/index.html", self.remote_files())
+        self.assertIn("prs/8/jacoco/index.html", self.remote_files())
+        self.assertIn("closed pull requests: prs/7, prs/99", git(self.remote, "log", "-1", "--format=%b", "gh-pages"))
+        self.assertIn("`prs/7`", self.summary_file.read_text())
+
+    def test_a_folder_that_must_not_be_removed_is_an_error(self):
+        write(self.report, {"index.md": "a new index page"})
+        code, out = self.run_main("--target", ".", "--keep", "--remove", "prs/7 jacoco")
+        self.assertEqual(code, 1)
+        self.assertIn("::error title=Not published::", out)
+        self.assertEqual(self.remote_files(), self.FILES)
 
     def test_an_empty_target_is_an_error(self):
         write(self.report, {"index.html": "new"})

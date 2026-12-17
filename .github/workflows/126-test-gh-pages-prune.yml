@@ -1,13 +1,15 @@
 name: "126-test-gh-pages-prune: the folders of closed pull requests are removed, and nothing else"
 
-# Integration test for python/gh_pages_prune.py, which workflow 01 runs to
-# remove the prs/<number>/ folders of closed pull requests from a gh-pages
-# branch (ucsb-cs156/workflows#63).
+# Integration test for the way in which workflow 01 removes the prs/<number>/ folders
+# of closed pull requests from a gh-pages branch (ucsb-cs156/workflows#63):
+# python/gh_pages_prune.py finds the folders that can go, and
+# python/gh_pages_publish.py removes them in the commit that publishes the index page.
 #
-# The unit tests (python/test_gh_pages_prune.py, run by workflow 121) cover the
-# rules and the git part against a local repository.  This test runs the script
-# against GitHub itself: real pull requests of THIS repository, and scratch
-# branches of this repository that stand in for gh-pages.
+# The unit tests (python/test_gh_pages_prune.py and python/test_gh_pages_publish.py, run
+# by workflow 121) cover the rules and the git part against a local repository.  This
+# test runs the two scripts, one after the other as in workflow 01, against GitHub
+# itself: real pull requests of THIS repository, and scratch branches of this
+# repository that stand in for gh-pages.
 #
 # Each scratch branch is seeded with a small site that has a folder under prs/
 # for
@@ -21,8 +23,9 @@ name: "126-test-gh-pages-prune: the folders of closed pull requests are removed,
 #
 # and three scenarios are run:
 #
-#   a  a real run             the four folders go, in one commit; all else stays
-#   b  a dry run              nothing changes
+#   a  a real run             the four folders go and the new index page comes, in
+#                             one commit; all else stays
+#   b  a dry run              only the new index page comes
 #   c  a real run with --max 1   exactly one folder goes
 #
 # A kind of pull request that this repository does not have at the moment (for
@@ -33,6 +36,7 @@ on:
   pull_request:
     paths:
       - 'python/gh_pages_prune.py'
+      - 'python/gh_pages_publish.py'
       - '.github/workflows/126-test-gh-pages-prune.yml'
       - '.github/workflows/01-gh-pages-pr-table.yml'
 
@@ -109,20 +113,32 @@ jobs:
           git checkout --quiet --detach "${start}"
           git ls-tree -r --name-only scratch
 
-      - name: "Scenario a: a real run"
+      - name: Find the folders that can go, as the first job of workflow 01 does
+        id: find
         run: |
           set -o pipefail
-          python3 python/gh_pages_prune.py --repo "${GITHUB_REPOSITORY}" --branch "${SCRATCH}-a" | tee a.out
+          prune() { python3 python/gh_pages_prune.py --repo "${GITHUB_REPOSITORY}" --branch "${SCRATCH}-$1" "${@:2}" | tee "$1.out"; }
+          touch a.list b.list c.list
+          prune a --output a.list
+          prune b # without --output it is a dry run, and there is no list
+          prune c --max 1 --output c.list
+          for s in a b c; do sed "s/^remove=/$s=/" "$s.list"; done | tee -a "$GITHUB_OUTPUT"
 
-      - name: "Scenario b: a dry run"
+      - name: Publish an index page and remove the folders, as workflow 05 does
+        env:
+          REMOVE_A: ${{ steps.find.outputs.a }}
+          REMOVE_B: ${{ steps.find.outputs.b }}
+          REMOVE_C: ${{ steps.find.outputs.c }}
         run: |
-          set -o pipefail
-          python3 python/gh_pages_prune.py --repo "${GITHUB_REPOSITORY}" --branch "${SCRATCH}-b" --dry-run | tee b.out
-
-      - name: "Scenario c: a real run that may remove one folder"
-        run: |
-          set -o pipefail
-          python3 python/gh_pages_prune.py --repo "${GITHUB_REPOSITORY}" --branch "${SCRATCH}-c" --max 1 | tee c.out
+          mkdir page
+          echo "the new index page" > page/index.md
+          publish() {
+            python3 python/gh_pages_publish.py --repo "${GITHUB_REPOSITORY}" --branch "${SCRATCH}-$1" \
+              --folder page --target . --keep --remove "$2"
+          }
+          publish a "${REMOVE_A}"
+          publish b "${REMOVE_B}"
+          publish c "${REMOVE_C}"
 
       - name: Check the three branches
         env:
@@ -169,42 +185,49 @@ jobs:
             if grep -qF -- "$2" "$1.out"; then echo "ok  $1  reports      $2"; else bad "scenario $1: the report should say: $2"; fi
           }
 
+          # --- all three: the new index page, and one commit on top of the old site ---
+          for s in a b c; do
+            commits "${s}" 2
+            if [ "$(git show "origin/scenario-${s}:index.md")" = "the new index page" ]; then
+              echo "ok  ${s}  published    index.md"
+            else
+              bad "scenario ${s}: index.md is not the new one"
+            fi
+          done
+
           # --- a: a real run ---
-          commits a 2
           gone a "prs/${OLD}"
           gone a "prs/${OLD2}"
           gone a prs/javadoc
           gone a prs/null
-          for path in README.md index.md javadoc/index.html prs/99999/jacoco/index.html prs/notes/jacoco/index.html; do
+          for path in README.md javadoc/index.html prs/99999/jacoco/index.html prs/notes/jacoco/index.html; do
             there a "${path}"
           done
           for name in "${OPEN}" "${RECENT}" "${ISSUE}"; do
             [ -z "${name}" ] || there a "prs/${name}/jacoco/index.html"
           done
-          says a "| \`prs/${OLD}/\` | removed |"
-          says a "| \`prs/javadoc/\` | removed | a leftover of an old workflow |"
+          says a "| \`prs/${OLD}/\` | will be removed |"
+          says a "| \`prs/javadoc/\` | will be removed | a leftover of an old workflow |"
           says a "| \`prs/99999/\` | left alone: there is no pull request with this number |"
           says a "| \`prs/notes/\` | left alone: not a pull request number |"
           [ -z "${ISSUE}" ] || says a "| \`prs/${ISSUE}/\` | left alone: there is no pull request with this number |"
           [ -z "${RECENT}" ] || says a "| \`prs/${RECENT}/\` | kept: closed too recently |"
 
           # --- b: a dry run ---
-          commits b 1
-          if [ "$(git rev-parse origin/scenario-b)" = "$(git rev-parse scratch)" ]; then
-            echo "ok  b  the branch is exactly as it was seeded"
+          if [ "$(git diff --name-only scratch origin/scenario-b)" = index.md ]; then
+            echo "ok  b  all else is exactly as it was seeded"
           else
-            bad "scenario b: a dry run must not change the branch"
+            bad "scenario b: after a dry run, only index.md should be different"
           fi
-          says b "Dry run: nothing was changed."
+          says b "Dry run: nothing is changed."
           says b "| \`prs/${OLD}/\` | would be removed |"
 
           # --- c: at most one folder ---
-          commits c 2
           gone c "prs/${OLD}"
           there c "prs/${OLD2}/jacoco/index.html"
           there c prs/javadoc/jacoco/index.html
           there c prs/null/jacoco/index.html
-          says c "- 1 removed"
+          says c "- 1 will be removed"
           says c "the limit of 1 per run was reached"
 
           if [ "${failures}" -gt 0 ]; then
