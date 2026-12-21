@@ -76,11 +76,20 @@ jobs:
           #     cloud agent, not a check of the code.  It fails when the session
           #     crashes, and is cancelled when somebody stops it
           #     (ucsb-cs156/workflows#128).
+          #   - "Tear Down Deployment App" with conclusion "skipped": the job runs when
+          #     a PR is closed or merged, and is skipped when review apps are not enabled
+          #     for the repo.  Checks belong to a commit, so an open PR has this one too
+          #     when an earlier PR with the same newest commit was closed or merged, or
+          #     when the PR itself was closed and reopened (ucsb-cs156/workflows#149).
+          #     With review apps enabled, the jobs inside it are the ones skipped, for
+          #     example when there is no deployment to remove; their names are
+          #     "Tear Down Deployment App / <job>".
           failed_checks=$(echo "$statuses" | jq '
             [ .[]
               | select(.name != "enforce" and .name != "enforce / enforce")
               | select(.conclusion != "success")
               | select((.name == "deploy" and .conclusion == "skipped") | not)
+              | select(((.name | test("^Tear Down Deployment App($| / )")) and .conclusion == "skipped") | not)
               | select(((.name | test("(^| / )Publish Docker Image$")) and .conclusion == "cancelled") | not)
               | select(.name != "copilot")
               | select((.name == "Apply Automatically Determinable FIXME labels" and .conclusion == "skipped") | not)
