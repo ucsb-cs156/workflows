@@ -35,6 +35,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/04-gh-pages-rebuild-part-2.yml'
+      - '.github/workflows/05-gh-pages-publish.yml' # 04 publishes through it
+      - 'python/gh_pages_publish.py'
       - '.github/workflows/123-test-gh-pages-rebuild.yml'
       - 'docs-index/**'
 
@@ -245,14 +247,13 @@ jobs:
           overwrite: true
 
   # The two scenarios run one after the other, not side by side: each call of
-  # part 2 uploads its marker artifact under the same name.
+  # part 2 uploads its marker and the site as artifacts with the same names.
   publish-a:
     name: scenario a (no reset)
     needs: [fake-part-1]
     uses: ./.github/workflows/04-gh-pages-rebuild-part-2.yml
     with:
       GH_PAGES_BRANCH: zz-test-gh-pages-rebuild-${{ github.run_id }}-${{ github.run_attempt }}-a
-      DOCS_INDEX_REF: ${{ github.sha }} # the index page of the commit under test, not the one on main
     secrets:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -262,7 +263,6 @@ jobs:
     uses: ./.github/workflows/04-gh-pages-rebuild-part-2.yml
     with:
       GH_PAGES_BRANCH: zz-test-gh-pages-rebuild-${{ github.run_id }}-${{ github.run_attempt }}-b
-      DOCS_INDEX_REF: ${{ github.sha }} # the index page of the commit under test, not the one on main
       RESET_GH_PAGES: true
     secrets:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -377,6 +377,7 @@ jobs:
             gone "${s}" history
             gone "${s}" rebuild-part-2-started
             gone "${s}" rebuild-artifacts
+            gone "${s}" rebuilt-site
             gone "${s}" started.txt
 
             # the PR: three reports were built, one of them (pitest) with the

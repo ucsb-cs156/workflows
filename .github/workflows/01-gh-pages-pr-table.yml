@@ -11,11 +11,14 @@
 # page is one pull request here.  A frontend/docs-index folder in the calling
 # repo is no longer read.  See ucsb-cs156/workflows#62.
 #
-# After publishing the page, the workflow looks at the prs/<number>/ folders
-# on the gh-pages branch, where the reports of each pull request are, and
-# removes those whose pull request has been closed for a while.  Until now
-# nothing removed them.  See PRUNE_CLOSED_PRS below, python/gh_pages_prune.py
-# and ucsb-cs156/workflows#63.
+# The workflow also looks at the prs/<number>/ folders on the gh-pages branch,
+# where the reports of each pull request are, and removes those whose pull
+# request has been closed for a while.  See PRUNE_CLOSED_PRS below,
+# python/gh_pages_prune.py and ucsb-cs156/workflows#63.
+#
+# The first job composes the page and finds those folders; it can only read the
+# repository.  The second one publishes the page and removes the folders, in one
+# commit, through 05-gh-pages-publish.yml (ucsb-cs156/workflows#50).
 #
 # Example invocation:
 #
@@ -28,8 +31,6 @@
 #     branches: [ main ]
 # permissions:
 #   contents: write
-#   pages: write
-#   id-token: write
 #   pull-requests: read
 # jobs:
 #   call-gh-pages-pr-table:
@@ -45,10 +46,10 @@ on:
         required: true
     inputs:
       DOCS_INDEX_REF:
-        description: Branch, tag or commit of ucsb-cs156/workflows to take the index page from. Only for trying out a change to the page before it is merged.
+        description: Branch, tag or commit of ucsb-cs156/workflows to take the index page and the scripts from. The default is the commit that this workflow itself comes from, so that they fit together.
         required: false
         type: string
-        default: main
+        default: ''
       PRUNE_CLOSED_PRS:
         description: "What to do with the prs/<number> folders of closed pull requests on gh-pages. on (the default): remove them. dry-run: list in the job summary what would be removed. off: nothing."
         required: false
@@ -67,15 +68,15 @@ on:
 
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
   pull-requests: read
 
 jobs:
   build-basic-site:
     name: Build Basic Site
     runs-on: ubuntu-latest
+    outputs:
+      remove: ${{ steps.closed.outputs.remove }}
 
     steps:
     - name: Checkout local code to establish repo
@@ -87,8 +88,8 @@ jobs:
     - name: Get the index page and the scripts from ucsb-cs156/workflows
       uses: actions/checkout@v7
       with:
-        repository: ucsb-cs156/workflows
-        ref: ${{ inputs.DOCS_INDEX_REF }}
+        repository: ${{ job.workflow_repository }}
+        ref: ${{ inputs.DOCS_INDEX_REF || job.workflow_sha }}
         path: .ucsb-cs156-workflows
         sparse-checkout: |
           docs-index
@@ -97,7 +98,7 @@ jobs:
     - name: Compose the index page (docs-index, with the open PRs in _config.yml)
       env:
         GH_TOKEN: ${{ secrets.GH_TOKEN }}
-        DOCS_INDEX_REF: ${{ inputs.DOCS_INDEX_REF }}
+        DOCS_INDEX_REF: ${{ inputs.DOCS_INDEX_REF || job.workflow_sha }}
         CLOSED_DAYS: ${{ inputs.PRUNE_GRACE_DAYS }}
       run: |
           echo "Running workflow from https://github.com/ucsb-cs156/workflows/01-gh-pages-pr-table.yml"
@@ -185,24 +186,10 @@ jobs:
             echo "main.json: $(cat site/main.json)"
           fi
 
-    - name: Deploy 🚀
-      if: always() # always upload artifacts, even if tests fail
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
-      with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          folder: site # The folder the action should deploy.
-          branch: gh-pages
-          clean: false # Automatically remove deleted files from the deploy branch
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
-
-    # The script changes the branch through git plumbing in a repository of its
-    # own, in one commit, and never forces a push: if another publisher was
-    # faster, it starts over from the new tip, as the deploy steps do.
-    - name: Remove the report folders of closed pull requests
+    # The script only decides.  The job below removes the folders, in the commit that
+    # publishes the page, because only that job can write to the repository.
+    - name: Find the report folders of closed pull requests that can go
+      id: closed
       if: ${{ inputs.PRUNE_CLOSED_PRS != 'off' }}
       continue-on-error: true # a problem here must not fail the publishing of the index page
       env:
@@ -212,9 +199,33 @@ jobs:
         MAX: ${{ inputs.PRUNE_MAX }}
       run: |
         case "${MODE}" in
-          on) dry_run=() ;;
-          dry-run) dry_run=(--dry-run) ;;
+          on) output=(--output "${GITHUB_OUTPUT}") ;;
+          dry-run) output=() ;;
           *) echo "::error::PRUNE_CLOSED_PRS must be off, dry-run or on, not '${MODE}'."; exit 1 ;;
         esac
         python3 .ucsb-cs156-workflows/python/gh_pages_prune.py --repo "${GITHUB_REPOSITORY}" \
-          --grace-days "${GRACE_DAYS}" --max "${MAX}" "${dry_run[@]}"
+          --grace-days "${GRACE_DAYS}" --max "${MAX}" "${output[@]}"
+
+    - name: Save the index page for the job that publishes it
+      uses: actions/upload-artifact@v7
+      with:
+        name: index-page
+        path: site
+        if-no-files-found: error
+        overwrite: true
+
+  publish:
+    needs: [build-basic-site]
+    # Not skipped when the job above fails: 00 counts a skipped check as a failed one.
+    if: ${{ !cancelled() && needs.build-basic-site.result != 'cancelled' }}
+    permissions:
+      contents: write
+    uses: $/.github/workflows/05-gh-pages-publish.yml
+    with:
+      ARTIFACT: index-page
+      TARGET: . # the whole site ...
+      CLEAN: false # ... without removing the reports, which are not in this artifact
+      REMOVE: ${{ needs.build-basic-site.outputs.remove }}
+      NAME: The project's website
+      ABOUT: The first page of the website lists `main` and every open pull request, with links to their reports. This workflow brings it up to date when a pull request is opened or changed, and after every push to `main`.
+      BUILD_RESULT: ${{ needs.build-basic-site.result }}

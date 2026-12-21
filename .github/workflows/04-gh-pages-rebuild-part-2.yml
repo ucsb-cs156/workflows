@@ -25,6 +25,9 @@ name: "04-gh-pages-rebuild-part-2"
 #     that have workflow 52 (main) or 54 (a PR).  When it made none at all, the
 #     summary has no column for them.  See ucsb-cs156/workflows#119.
 #
+# The first job puts the site together and can only read the repository.  The second
+# one publishes it, through 05-gh-pages-publish.yml (ucsb-cs156/workflows#50).
+#
 # The wrapper should call this workflow with `if: ${{ !cancelled() }}`, so that
 # a failure or a timeout in one build job of part 1 does not keep the reports
 # that were built from being published.
@@ -58,10 +61,10 @@ on:
         type: string
         default: gh-pages
       DOCS_INDEX_REF:
-        description: Branch, tag or commit of ucsb-cs156/workflows to take the index page from. Only for trying out a change to the page before it is merged.
+        description: Branch, tag or commit of ucsb-cs156/workflows to take the index page and the scripts from. The default is the commit that this workflow itself comes from, so that they fit together.
         required: false
         type: string
-        default: main
+        default: ''
       PRUNE_GRACE_DAYS:
         description: The index page lists the pull requests closed in this many days. Pass the value that the repo passes to workflow 01, if it is not the default; this workflow removes no folders itself.
         required: false
@@ -72,12 +75,12 @@ env:
   GH_TOKEN: ${{ github.token }}
 
 permissions:
-  contents: write
+  contents: read
   pull-requests: read
 
 jobs:
-  publish:
-    name: Publish everything this run built
+  compose:
+    name: Put together everything this run built
     runs-on: ubuntu-latest
     steps:
     - name: Checkout local code to establish repo
@@ -92,8 +95,8 @@ jobs:
     - name: Get the index page and the scripts from ucsb-cs156/workflows
       uses: actions/checkout@v7
       with:
-        repository: ucsb-cs156/workflows
-        ref: ${{ inputs.DOCS_INDEX_REF }}
+        repository: ${{ job.workflow_repository }}
+        ref: ${{ inputs.DOCS_INDEX_REF || job.workflow_sha }}
         path: .ucsb-cs156-workflows
         sparse-checkout: |
           docs-index
@@ -101,7 +104,7 @@ jobs:
 
     - name: Compose the index page (docs-index, with the open PRs in _config.yml)
       env:
-        DOCS_INDEX_REF: ${{ inputs.DOCS_INDEX_REF }}
+        DOCS_INDEX_REF: ${{ inputs.DOCS_INDEX_REF || job.workflow_sha }}
         CLOSED_DAYS: ${{ inputs.PRUNE_GRACE_DAYS }}
       run: |
         DOCS_INDEX_DIR=.ucsb-cs156-workflows/docs-index
@@ -400,15 +403,26 @@ jobs:
         fi
         echo "Reports to publish: ${published}. Not built: ${not_built}. Chromatic pages kept: ${kept}."
 
-    - name: Deploy 🚀
-      uses: ucsb-cs156/wretry.action@v3.8.1 # retries the whole deploy from scratch; see ucsb-cs156/workflows#49
+    - name: Save the site for the job that publishes it
+      uses: actions/upload-artifact@v7
       with:
-        action: JamesIves/github-pages-deploy-action@v4
-        attempt_limit: 10 # whole-deploy attempts; each one starts over from the current tip of the branch
-        attempt_delay: 5000 # ms between attempts
-        with: |
-          folder: site # The index page and every report built in this run
-          branch: ${{ inputs.GH_PAGES_BRANCH }}
-          clean: ${{ inputs.RESET_GH_PAGES }} # true: also remove whatever is on the branch but not in site/
-          force: false # never force-push over another deploy; a rejected push fails this attempt and wretry starts over
-          attempt-limit: 1 # do not use the action's own fetch+rebase retry; it fails on rewritten history and on same-file conflicts
+        name: rebuilt-site
+        path: site # the index page and every report built in this run
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 7
+
+  publish:
+    needs: [compose]
+    if: ${{ !cancelled() && needs.compose.result != 'cancelled' }}
+    permissions:
+      contents: write
+    uses: $/.github/workflows/05-gh-pages-publish.yml
+    with:
+      ARTIFACT: rebuilt-site
+      TARGET: .
+      CLEAN: ${{ inputs.RESET_GH_PAGES }} # true: also remove whatever is on the branch but not in this site
+      BRANCH: ${{ inputs.GH_PAGES_BRANCH }}
+      NAME: The project's website
+      ABOUT: This was a rebuild of the whole website, with the reports of `main` and of every open pull request. The table "What this rebuild publishes", on this page, says which reports were built.
+      BUILD_RESULT: ${{ needs.compose.result }}

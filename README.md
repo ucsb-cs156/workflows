@@ -11,7 +11,7 @@ Each workflow starts with a comment showing an example invocation.
   and it reaches each site the next time workflow `01` runs there; a `frontend/docs-index` folder
   in a project repo is no longer read. `125-test-docs-index-page.yml` renders the page the way
   GitHub Pages does and checks its tables. To try a changed page on one site before merging, call
-  `01` from a branch of that repo with `DOCS_INDEX_REF` set to the branch of this repo.
+  `01` from a branch of that repo with `@<branch of this repo>` instead of `@main`.
   The page says when it was published (the time of the GitHub Pages build, in Pacific time).
   Its section "Status of main" has live badges: from shields.io, the checks of the newest commit
   on main, the last commit, the number of open pull requests and the commits per week; and, in a
@@ -32,12 +32,13 @@ Each workflow starts with a comment showing an example invocation.
   course organization (#97, ucsb-cs156-f26/ucsb-cs156-f26.github.io) reads its "main SHA" column
   from there: the same origin, so no CORS and none of the GitHub API's rate limit. When main
   cannot be fetched, the file is left as it was (#116).
-  After publishing the page, `01` also looks at the `prs/<number>/` folders on `gh-pages`, where the
+  `01` also looks at the `prs/<number>/` folders on `gh-pages`, where the
   reports of each pull request are, and removes those whose pull request has been closed for at
-  least `PRUNE_GRACE_DAYS` days (default 7), at most `PRUNE_MAX` (default 50) per run, in one
-  commit. `PRUNE_CLOSED_PRS` selects `on` (the default), `dry-run` (only list in the job summary
+  least `PRUNE_GRACE_DAYS` days (default 7), at most `PRUNE_MAX` (default 50) per run, in the
+  commit that publishes the page. `PRUNE_CLOSED_PRS` selects `on` (the default), `dry-run` (only list in the job summary
   what would be removed) or `off`; a repo that wants to keep the folders passes one of the last
-  two in its wrapper. A removed folder stays in the history of `gh-pages`. The work is done by `python/gh_pages_prune.py` (tests in
+  two in its wrapper. A removed folder stays in the history of `gh-pages`. `python/gh_pages_prune.py`
+  finds the folders that can go, in the job that can only read the repository, and `05` removes them (tests in
   `python/test_gh_pages_prune.py`, and `126-test-gh-pages-prune.yml` against scratch branches).
   The page can also show how the run behind a report ended: a ✅ or a ❌ after the link, or
   "N/A ❌" when the run failed before it wrote a report. It knows this from a file named
@@ -78,16 +79,17 @@ Each workflow starts with a comment showing an example invocation.
   wrapper should call part 2 with `if: ${{ !cancelled() }}`, so that one failed or timed-out build
   does not keep the other reports from being published (example at the top of `02`).
   `123-test-gh-pages-rebuild.yml` tests part 2 against scratch branches of this repo.
-* `05-gh-pages-publish.yml`: publishes one report to a repo's GitHub Pages site. It is called by
-  the other workflows here as their last job, not by project repos. Publishes of a repo wait in one
+* `05-gh-pages-publish.yml`: publishes a report, or the index page, to a repo's GitHub Pages site.
+  It is the only workflow here that writes to `gh-pages` (#50). It is called by the other workflows
+  here as their last job, not by project repos. Publishes of a repo wait in one
   queue, so they do not collide, and the job that builds and tests needs only read access, because
   it no longer writes to `gh-pages` itself. It also writes a summary for students at the end of the
-  run: where the report is, what it shows, and how the workflows work together. `12`, `13`, `14`, `32`,
-  `33`, `34`, `37`, `38`, `52` to `56` and `58` use it; `01` and `04` are to follow (#50). The header of the
-  file shows how to call it.
+  run: where the report is, what it shows, and how the workflows work together. `01`, `04`, `12`, `13`,
+  `14`, `32`, `33`, `34`, `37`, `38`, `52` to `56` and `58` use it. The header of the file shows how to
+  call it.
   The work is done by `python/gh_pages_publish.py` (tests in `python/test_gh_pages_publish.py`), which
-  adds the report without downloading the site. `122-test-gh-pages-deploy-contention.yml` tests it,
-  and the deploy step that `01` and `04` still have, with many publishers at once.
+  adds the report without downloading the site. `122-test-gh-pages-deploy-contention.yml` tests it
+  with many publishers at once, some of them outside of the queue.
 * `08-rerun-pr-checks.yml`: started by hand in this repository. Given the URL of a pull request
   in any course repository (`ucsb-cs156` or `ucsb-cs156-*`), it re-runs all jobs of that pull
   request's finished workflow runs, so that they pick up the current `@main` of the reusable
